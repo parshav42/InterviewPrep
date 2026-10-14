@@ -200,19 +200,8 @@ def user_detail(user_id: UUID, request: Request, admin: Annotated[User, Depends(
         return {"detail": "User not found"}
     audit(db, admin, "view_user", "user", str(user_id), request)
     resume = db.scalar(select(Resume).where(Resume.user_id == user_id, Resume.deleted_at.is_(None)).order_by(Resume.uploaded_at.desc()))
-    if resume is not None:
-        try:
-            PrivateStorage().get(resume.storage_key)
-        except FileNotFoundError:
-            resume = None
     interviews = list(db.scalars(select(Interview).where(Interview.user_id == user_id).order_by(Interview.created_at.desc())))
-    media_items = []
-    for item in db.scalars(select(InterviewMedia).where(InterviewMedia.user_id == user_id).order_by(InterviewMedia.captured_at.desc())):
-        try:
-            PrivateStorage().get(item.storage_key)
-        except FileNotFoundError:
-            continue
-        media_items.append(item)
+    media_items = list(db.scalars(select(InterviewMedia).where(InterviewMedia.user_id == user_id).order_by(InterviewMedia.captured_at.desc())))
     return {
         "id": str(target.id),
         "email": target.email,
