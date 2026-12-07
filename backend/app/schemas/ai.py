@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -28,8 +28,9 @@ class CandidateProfile(BaseModel):
     certifications: list[str] = Field(default_factory=list)
     achievements: list[str] = Field(default_factory=list)
     interview_questions: list[str] = Field(default_factory=list)
+    resume_improvements: list[str] = Field(default_factory=list)
 
-    _normalize_lists = field_validator("education", "skills", "programming_languages", "frameworks", "projects", "internships", "experience", "certifications", "achievements", "interview_questions", mode="before")(normalize_list)
+    _normalize_lists = field_validator("education", "skills", "programming_languages", "frameworks", "projects", "internships", "experience", "certifications", "achievements", "interview_questions", "resume_improvements", mode="before")(normalize_list)
 
 
 class JobAnalysis(BaseModel):
@@ -45,7 +46,7 @@ class JobAnalysis(BaseModel):
 
 class QuestionOutput(BaseModel):
     question: str = Field(min_length=5, max_length=2000)
-    category: str = Field(min_length=2, max_length=80)
+    category: Literal["Technical", "HR", "Behavioral", "Coding"]
     difficulty: str = Field(min_length=2, max_length=30)
     rationale: str = Field(default="", max_length=2000)
 

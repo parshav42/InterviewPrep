@@ -1,6 +1,7 @@
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
 from app.db.models.user import UserRole
 
@@ -25,6 +26,11 @@ class UserResponse(BaseModel):
     role: UserRole
     is_active: bool
     email_verified: bool
+    target_role: str | None = None
+
+
+class TargetRoleUpdate(BaseModel):
+    target_role: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 
 
 class AuthResponse(BaseModel):

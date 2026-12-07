@@ -1,7 +1,8 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
 
 from app.db.models.domain import InterviewStatus
 
@@ -44,6 +45,7 @@ class JobResponse(JobCreate):
 class InterviewCreate(BaseModel):
     resume_id: UUID | None = None
     job_id: UUID | None = None
+    job_description: str = Field(default="", max_length=30000)
     interview_type: str = Field(min_length=2, max_length=50)
     difficulty: str = Field(min_length=2, max_length=30)
     duration_target_minutes: int = Field(ge=5, le=120)
@@ -110,6 +112,11 @@ class QuestionResponse(BaseModel):
     question_text: str
     category: str
     difficulty: str
+
+    @computed_field
+    @property
+    def answer_mode(self) -> Literal["speech", "code"]:
+        return "code" if self.category.casefold() == "coding" else "speech"
 
 
 class AnswerResponse(FeedbackResponse):
