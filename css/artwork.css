@@ -1,0 +1,12 @@
+/* Activate the slots you fill. Sizes and crop guidance are in artwork/README.md. */
+:root {
+  /* --brand-mark: url("./artwork/brand-mark.webp"); */
+  /* --dashboard-art: url("./artwork/dashboard-art.webp"); */
+  /* --auth-art: url("./artwork/sign-in-art.webp"); */
+  /* --interviewer-art: url("./artwork/interviewer.webp"); */
+}
+
+/* Set the matching element to display: none when you enable custom artwork. */
+/* .dashboard-art .orbit-field { display: none; } */
+/* .auth-art .orbit-field { display: none; } */
+/* .interviewer-portrait .signal-bars { display: none; } */
