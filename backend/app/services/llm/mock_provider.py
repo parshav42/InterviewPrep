@@ -11,7 +11,7 @@ class MockLLMProvider:
         lower_prompt = prompt.lower()
 
         if "candidate profile" in system.lower():
-            text = '{"name":null,"education":[],"skills":["Python"],"programming_languages":["Python"],"frameworks":[],"projects":[],"internships":[],"experience":[],"certifications":[],"achievements":[]}'
+            text = '{"name":null,"education":[],"skills":["Python"],"programming_languages":["Python"],"frameworks":[],"projects":[],"internships":[],"experience":[],"certifications":[],"achievements":[],"resume_improvements":["If accurate, add a measurable result to your project descriptions, such as time saved or users supported.","Consider adding a short summary that connects your Python experience to the roles you want."]}'
         elif "job requirements" in system.lower():
             text = '{"required_skills":["Python"],"preferred_skills":[],"technical_topics":["Machine Learning"],"responsibilities":[],"experience_requirements":[],"interview_topics":["Technical fundamentals"]}'
         elif "evaluate the answer" in system.lower():
@@ -46,13 +46,28 @@ class MockLLMProvider:
             summary = f"The candidate showed a consistent ability to discuss goals, trade-offs, and relevant experience with clear structure. The interview quality was strongest when examples included metrics and explicit decisions, so tightening those details would raise the overall score further."
             text = '{"overall_score":' + str(int(score)) + ',"summary":' + json.dumps(summary) + ',"strengths":' + json.dumps(strengths[:3]) + ',"weaknesses":' + json.dumps(improvements[:3]) + ',"recommended_practice":' + json.dumps(recommended[:3]) + '}'
         else:
-            if "Current question number: 1" in prompt:
-                question = "Hi Candidate, welcome. Thanks for joining today. Take a moment to settle in - no rush. Tell me about a project that best demonstrates your experience for this role?"
-            elif "Current question number: 2" in prompt:
-                question = "Thanks for sharing that. Let's move on to a technical challenge you faced. How did you measure whether your solution worked?"
+            context = messages[1]["content"].splitlines()
+            role = next((line.removeprefix("Role: ") for line in context if line.startswith("Role: ")), "this role")
+            opening = "Current question number: 1" in context
+            if "\n\nHR interview." in system:
+                category = "HR"
+                question = f"What interested you in the {role} position?" if opening else "What kind of team environment helps you do your best work?"
+            elif "\n\nBehavioral interview." in system:
+                category = "Behavioral"
+                question = "Tell me about a time you took ownership of a difficult project." if opening else "How did you handle a disagreement while working with a teammate?"
             else:
-                question = "That's a helpful example. For our final question, what trade-off would you revisit in that work?"
-            text = f'{{"question":"{question}","category":"Technical","difficulty":"Intermediate","rationale":"Based on the interview context."}}'
+                category = "Technical"
+                if opening:
+                    question = "Could you explain one technical decision from a relevant project?"
+                elif "Current question number: 2" in context:
+                    if any(term in role.casefold() for term in ("engineer", "developer", "programmer")):
+                        category = "Coding"
+                        question = "Thanks for sharing that. Write a function that returns the first duplicate in a list, or None if all values are unique."
+                    else:
+                        question = "Thanks for sharing that. How did you measure whether your solution worked?"
+                else:
+                    question = "That's a helpful example. What trade-off would you revisit in that work?"
+            text = json.dumps({"question": question, "category": category, "difficulty": "Intermediate", "rationale": "Based on the interview context."})
         return LLMResult(text=text, input_tokens=0, output_tokens=0, model="mock", provider="mock", latency_ms=0)
 
     async def health(self) -> bool:

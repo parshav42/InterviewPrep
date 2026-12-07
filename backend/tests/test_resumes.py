@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import fitz
 
-from app.schemas.ai import CandidateProfile
+from app.schemas.ai import CandidateProfile, QuestionOutput
 from app.services.llm.base import LLMResult
 from app.services.llm.qwen_provider import LLMProviderError
 from app.services.llm.structured_service import StructuredLLMService
@@ -55,6 +55,33 @@ def test_upload_returns_extracted_text(client):
     assert payload["parsed"]["summary"]
 
 
+def test_upload_runs_and_saves_friendly_resume_review(client):
+    headers = auth_headers(client, "resume-review@example.com")
+    response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")})
+    assert response.status_code == 201
+    resume = response.json()
+    assert resume["parsed_profile_json"]["resume_review_status"] == "processing"
+
+    detail = client.get(f"/api/resumes/{resume['id']}", headers=headers).json()
+    assert detail["parsed_profile_json"]["resume_review_status"] == "complete"
+    assert detail["parsed_profile_json"]["resume_improvements"]
+    assert all(isinstance(item, str) and item for item in detail["parsed_profile_json"]["resume_improvements"])
+
+
+def test_resume_review_failure_is_reported_without_blocking_upload(client, monkeypatch):
+    async def provider_unavailable(self, text):
+        raise LLMProviderError("The provider is temporarily unavailable")
+
+    monkeypatch.setattr(StructuredLLMService, "analyze_resume", provider_unavailable)
+    headers = auth_headers(client, "resume-review-down@example.com")
+    response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")})
+    assert response.status_code == 201
+
+    detail = client.get(f"/api/resumes/{response.json()['id']}", headers=headers).json()
+    assert detail["parsed_profile_json"]["resume_review_status"] == "unavailable"
+    assert detail["parsed_profile_json"]["resume_improvements"] == []
+
+
 def test_upload_invalid_returns_error(client):
     headers = auth_headers(client, "resume-invalid@example.com")
     response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.txt", b"hello world", "text/plain")})
@@ -82,11 +109,14 @@ def test_resume_prepares_opening_from_full_text(client, monkeypatch):
         analyzed_text.append(text)
         return CandidateProfile(interview_questions=[question]), LLMResult(text="{}")
 
-    async def fail_if_regenerated(self, context):
-        raise AssertionError("The opening question was already prepared")
+    async def generate_opening(self, context, *, interview_type, difficulty):
+        assert interview_type == "Mixed"
+        assert difficulty == "Intermediate"
+        assert question in context
+        return QuestionOutput(question=question, category="Technical", difficulty=difficulty), LLMResult(text="{}")
 
     monkeypatch.setattr(StructuredLLMService, "analyze_resume", analyze_resume)
-    monkeypatch.setattr(StructuredLLMService, "generate_question", fail_if_regenerated)
+    monkeypatch.setattr(StructuredLLMService, "generate_question", generate_opening)
     headers = auth_headers(client, "prepared-opening@example.com")
     with fitz.open() as document:
         page = document.new_page()
@@ -115,7 +145,7 @@ def test_resume_prepares_opening_from_full_text(client, monkeypatch):
 
 
 def test_resume_is_still_available_if_llm_fails(client, monkeypatch):
-    async def provider_unavailable(self, text):
+    async def provider_unavailable(self, text, **kwargs):
         raise LLMProviderError("The provider is temporarily unavailable")
 
     monkeypatch.setattr(StructuredLLMService, "analyze_resume", provider_unavailable)
@@ -131,4 +161,4 @@ def test_resume_is_still_available_if_llm_fails(client, monkeypatch):
     interview_id = client.post("/api/interviews", headers=headers, json=request).json()["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=headers).status_code == 200
     current = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
-    assert current["question_text"].endswith("Could you describe a project where you used python?")
+    assert "describe a project from your resume" in current["question_text"]

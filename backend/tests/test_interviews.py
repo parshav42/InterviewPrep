@@ -247,7 +247,7 @@ def test_llm_followup_failure_uses_deterministic_question_fallback(client, monke
     assert client.post(f"/api/interviews/{interview_id}/answer", headers=owner, json={"question_id": question["id"], "answer_text": "A measurable answer"}).status_code == 200
     next_question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
     assert next_question["question_number"] == 2
-    assert next_question["question_text"] == "What would you improve or do differently based on that experience?"
+    assert next_question["question_text"] == "How would you improve the reliability of a tool or system you have worked on?"
 
 
 def test_start_interview_without_credits_returns_no_credits_payload(client):
@@ -409,11 +409,47 @@ def test_interview_prompt_includes_last_answer_quality(client, monkeypatch):
     original = StructuredLLMService.generate_question
     captured = {}
 
-    async def capture(self, context):
+    async def capture(self, context, **settings):
         captured["context"] = context
-        return await original(self, context)
+        return await original(self, context, **settings)
 
     monkeypatch.setattr(StructuredLLMService, "generate_question", capture)
     response = client.post(f"/api/interviews/{interview['id']}/answer", headers=owner, json={"question_id": first_question["id"], "answer_text": "I don't know"})
     assert response.status_code == 200
     assert "Last answer quality: vague" in captured["context"]
+
+
+def test_saved_role_is_used_for_new_interviews_and_codes_are_graded(client):
+    owner = auth_headers(client, "target-role@example.com")
+    assert client.put("/api/user/target-role", headers=owner, json={"target_role": "  "}).status_code == 422
+    saved = client.put("/api/user/target-role", headers=owner, json={"target_role": "  Data Analyst  "})
+    assert saved.json()["target_role"] == "Data Analyst"
+    assert client.get("/api/user/profile", headers=owner).json()["target_role"] == "Data Analyst"
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
+    options = {"resume_id": resume["id"], "difficulty": "Advanced", "duration_target_minutes": 15}
+    first = client.post("/api/interviews", headers=owner, json={**options, "interview_type": "HR Interview"}).json()
+    assert client.put("/api/user/target-role", headers=owner, json={"target_role": "Backend Engineer"}).status_code == 200
+    second = client.post("/api/interviews", headers=owner, json={**options, "interview_type": "Technical Interview"}).json()
+    assert client.get(f"/api/jobs/{first['job_id']}", headers=owner).json()["title"] == "Data Analyst"
+    assert client.get(f"/api/jobs/{second['job_id']}", headers=owner).json()["title"] == "Backend Engineer"
+
+    first_path = f"/api/interviews/{first['id']}"
+    assert client.post(f"{first_path}/start", headers=owner).status_code == 200
+    hr = client.get(f"{first_path}/questions/current", headers=owner).json()
+    assert (hr["category"], hr["answer_mode"], hr["difficulty"]) == ("HR", "speech", "Advanced")
+    assert "Data Analyst" in hr["question_text"]
+
+    second_path = f"/api/interviews/{second['id']}"
+    assert client.post(f"{second_path}/start", headers=owner).status_code == 200
+    opening = client.get(f"{second_path}/questions/current", headers=owner).json()
+    assert opening["answer_mode"] == "speech"
+    response = client.post(f"{second_path}/answer", headers=owner, json={
+        "question_id": opening["id"], "answer_text": "I wrote integration tests for a scheduling project to verify database transactions.",
+    })
+    assert response.status_code == 200
+    coding = response.json()["next_question"]
+    assert (coding["category"], coding["answer_mode"], coding["difficulty"]) == ("Coding", "code", "Advanced")
+    assert client.get(f"{second_path}/questions/current", headers=owner).json()["answer_mode"] == "code"
+    result = client.post(f"{second_path}/answer", headers=owner, json={"question_id": coding["id"], "answer_text": "pass"})
+    assert result.status_code == 200
+    assert len(client.get(f"{second_path}/feedback", headers=owner).json()) == 2

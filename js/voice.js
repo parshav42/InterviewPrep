@@ -3,8 +3,8 @@ const SPEECH_TAIL_DELAY_MS = 500;
 export class BrowserTextToSpeechProvider {
   constructor() {
     this.synthesis = window.speechSynthesis;
-    this.pendingVoices = null;
     this.endTimer = null;
+    this.playbackId = 0;
   }
 
   get available() { return Boolean(this.synthesis && window.SpeechSynthesisUtterance); }
@@ -14,11 +14,13 @@ export class BrowserTextToSpeechProvider {
     const voices = this.synthesis.getVoices();
     if (voices.length) return;
     await new Promise(resolve => {
-      const handler = () => {
-        this.synthesis.removeEventListener('voiceschanged', handler);
+      const finish = () => {
+        clearTimeout(timeout);
+        this.synthesis.removeEventListener('voiceschanged', finish);
         resolve();
       };
-      this.synthesis.addEventListener('voiceschanged', handler, { once: true });
+      const timeout = setTimeout(finish, 800);
+      this.synthesis.addEventListener('voiceschanged', finish, { once: true });
     });
   }
 
@@ -27,29 +29,38 @@ export class BrowserTextToSpeechProvider {
       onError?.(new Error('Text-to-speech is not supported in this browser.'));
       return false;
     }
-    await this.waitForVoices();
     this.stop();
+    const playbackId = this.playbackId;
+    await this.waitForVoices();
+    if (this.playbackId !== playbackId) return false;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = 'en-US';
     const normalizedLength = String(text || '').trim().length;
-    utterance.rate = normalizedLength > 180 ? 0.88 : normalizedLength > 90 ? 0.96 : 1.05;
+    utterance.rate = normalizedLength > 180 ? 0.91 : 0.98;
     utterance.pitch = 1;
     const voices = this.synthesis.getVoices();
     const preferredVoice = voices.find(voice => voice.lang && voice.lang.toLowerCase().startsWith('en')) || voices[0];
-    if (preferredVoice) utterance.voice = preferredVoice;
-    utterance.onstart = () => onStart?.();
+    if (preferredVoice) {
+      utterance.voice = preferredVoice;
+      utterance.lang = preferredVoice.lang || 'en-US';
+    }
+    utterance.onstart = () => { if (this.playbackId === playbackId) onStart?.(); };
     utterance.onend = () => {
+      if (this.playbackId !== playbackId) return;
       this.endTimer = setTimeout(() => {
         this.endTimer = null;
-        onEnd?.();
+        if (this.playbackId === playbackId) onEnd?.();
       }, SPEECH_TAIL_DELAY_MS);
     };
-    utterance.onerror = event => onError?.(new Error(event.error || 'Text-to-speech failed.'));
+    utterance.onerror = event => {
+      if (this.playbackId === playbackId) onError?.(new Error(event.error || 'Text-to-speech failed.'));
+    };
     this.synthesis.speak(utterance);
     return true;
   }
 
   stop() {
+    this.playbackId += 1;
     if (this.endTimer) {
       clearTimeout(this.endTimer);
       this.endTimer = null;
@@ -122,6 +133,7 @@ export class BrowserSpeechToTextProvider {
 
   stop() {
     if (!this.recognition) return;
+    this.recognition.onresult = null;
     this.recognition.onend = null;
     this.recognition.onerror = null;
     try { this.recognition.stop(); } catch (error) { /* already stopped */ }

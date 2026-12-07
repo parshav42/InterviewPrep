@@ -30,7 +30,9 @@ async def prepare_resume(user_id: UUID, resume_id: UUID, text: str, fallback: di
     try:
         profile, result = await get_structured_llm_service().analyze_resume(text)
     except (ValueError, LLMProviderError):
-        logger.warning("Resume question preparation failed for %s", resume_id)
+        logger.warning("Resume analysis and review failed for %s", resume_id)
+        failed = {**fallback, "resume_review_status": "unavailable"}
+        await run_in_threadpool(save_resume_review_failure, user_id, resume_id, failed)
         return
 
     parsed = {**fallback, **profile.model_dump(exclude_none=True)}
@@ -39,6 +41,8 @@ async def prepare_resume(user_id: UUID, resume_id: UUID, text: str, fallback: di
     parsed["experience_years"] = profile.experience_years or fallback["experience_years"]
     questions = [" ".join(item.split()) for item in profile.interview_questions]
     parsed["interview_questions"] = [question for question in questions if 5 <= len(question) <= 300 and question.endswith("?")][:3]
+    parsed["resume_improvements"] = [" ".join(item.split()) for item in profile.resume_improvements if item.strip()][:5]
+    parsed["resume_review_status"] = "complete"
     await run_in_threadpool(save_resume_analysis, user_id, resume_id, parsed, result)
 
 
@@ -50,6 +54,15 @@ def save_resume_analysis(user_id: UUID, resume_id: UUID, parsed: dict, result: L
         )
         if updated.rowcount:
             record_ai_usage(db, user_id=user_id, interview_id=None, request_type="resume_analysis", result=result)
+
+
+def save_resume_review_failure(user_id: UUID, resume_id: UUID, parsed: dict) -> None:
+    with SessionLocal() as db:
+        db.execute(
+            update(Resume).where(Resume.id == resume_id, Resume.user_id == user_id, Resume.deleted_at.is_(None))
+            .values(parsed_profile_json=parsed)
+        )
+        db.commit()
 
 
 @router.post("/upload", response_model=ResumeDetail, status_code=status.HTTP_201_CREATED)
@@ -77,6 +90,8 @@ def upload_resume(
 
     parsed = parse_profile(text)
     parsed["interview_questions"] = []
+    parsed["resume_improvements"] = []
+    parsed["resume_review_status"] = "processing"
     storage = PrivateStorage()
     key = storage.create_key(user.id, suffix)
     resume = Resume(user_id=user.id, original_filename=filename[:255], file_type=ALLOWED[suffix], file_size=len(content), storage_key=key, extracted_text=text, parsed_profile_json=parsed)

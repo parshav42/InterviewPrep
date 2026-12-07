@@ -60,6 +60,7 @@ export const authApi = {
 
 export const userApi = {
   profile: () => api('/api/user/profile'),
+  saveTargetRole: target_role => api('/api/user/target-role', { method: 'PUT', body: JSON.stringify({ target_role }) }),
   credits: () => api('/api/user/credits'),
   removeData: () => api('/api/user/data', { method: 'DELETE' })
 };
