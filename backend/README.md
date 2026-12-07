@@ -19,9 +19,17 @@ For scanned resumes, install Tesseract and its English language data (`tesseract
 
 Serve the frontend locally from the repository root with `python3 -m http.server 5500`; it uses `http://127.0.0.1:8002/api` by default.
 
+## AI provider
+
+Ollama is the default for resume and job analysis, interview questions, answer scoring, and final feedback. Start Ollama and run `ollama pull qwen3:1.7b` if the model is missing. The backend defaults to `http://127.0.0.1:11434` and `qwen3:1.7b`. Set `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, or `OLLAMA_NUM_CTX` in `backend/.env` to override those settings. `/health/llm` checks that the configured model is installed.
+
+To use Hugging Face, set `LLM_PROVIDER=huggingface` and `HF_TOKEN` in `backend/.env`. `LLM_PROVIDER=mock` is available for tests and demos.
+
 ## Docker
 
 From the repository root, run `docker compose -f backend/docker-compose.yml up --build`. The API and frontend are available at `http://127.0.0.1:8002`; Postgres is exposed on `5432`. Alembic migrations run inside the backend container before Uvicorn starts. MinIO is optional because the default stack uses private local storage; enable it with `docker compose -f backend/docker-compose.yml --profile storage up --build` only when the MinIO image is available in the registry.
+
+Compose reads `LLM_PROVIDER` and the provider settings from `backend/.env`. For Ollama, set `OLLAMA_BASE_URL` to an address the backend container can reach.
 
 ## Verification
 

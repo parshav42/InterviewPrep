@@ -5,7 +5,8 @@
 - Docker Engine and Compose v2
 - A reachable PostgreSQL instance or the included Compose database
 - HTTPS termination for production
-- Provider credentials for the selected LLM and S3-compatible storage
+- A reachable LLM endpoint and any credentials required by the selected provider
+- Credentials for S3-compatible storage
 
 ## Environment
 
@@ -15,8 +16,9 @@ Copy `backend/.env.example` to an ignored `backend/.env` and set placeholders be
 - `DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:5432/DB`
 - `JWT_SECRET=<long-random-secret>`
 - `CORS_ORIGINS=["https://app.example.com"]`
-- `LLM_PROVIDER=mock|huggingface|qwen_remote`
-- `HF_TOKEN` or `LLM_BASE_URL` and `LLM_API_KEY`, as applicable
+- `LLM_PROVIDER=ollama|huggingface|qwen_remote|mock`
+- `OLLAMA_BASE_URL` and `OLLAMA_MODEL` for Ollama. The configured model must be installed on the Ollama server the backend can reach.
+- `HF_TOKEN` for Hugging Face, or `LLM_BASE_URL` and `LLM_API_KEY` as applicable for a remote Qwen gateway
 - `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, and `STORAGE_BUCKET`
 
 Never commit real values.
