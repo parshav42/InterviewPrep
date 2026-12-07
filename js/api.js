@@ -72,6 +72,7 @@ export const paymentApi = {
 export const resumeApi = {
   upload: file => { const form = new FormData(); form.append('file', file); return api('/api/resumes/upload', { method: 'POST', body: form }); },
   list: () => api('/api/resumes'),
+  get: id => api(`/api/resumes/${id}`),
   remove: id => api(`/api/resumes/${id}`, { method: 'DELETE' })
 };
 

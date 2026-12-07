@@ -1,4 +1,4 @@
-import { api, authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi } from './api.js?v=integration4';
+import { api, authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi } from './api.js?v=resume-preview';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs';
 import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js';
 
@@ -18,7 +18,7 @@ const icons = {
   settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="m19.4 15 .1.1-1.7 2.9-.2-.1a2 2 0 0 0-2.2.1l-.1.1a2 2 0 0 0-.9 1.8v.2h-3.4v-.2a2 2 0 0 0-1-1.8l-.1-.1a2 2 0 0 0-2.2-.1l-.2.1-1.7-2.9.1-.1a2 2 0 0 0 .3-2.2v-.2a2 2 0 0 0-1.8-1h-.2V8.2h.2a2 2 0 0 0 1.8-1l.1-.2a2 2 0 0 0-.3-2.2l-.1-.1 1.7-2.9.2.1a2 2 0 0 0 2.2-.1l.1-.1a2 2 0 0 0 1-1.8v-.2h3.4v.2a2 2 0 0 0 .9 1.8l.1.1a2 2 0 0 0 2.2.1l.2-.1 1.7 2.9-.1.1a2 2 0 0 0-.3 2.2v.2a2 2 0 0 0 1.8 1h.2v3.4h-.2a2 2 0 0 0-1.8 1l-.1.2a2 2 0 0 0 .3 2.2Z"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3ZM19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7L19 16Z"/></svg>'
 };
-const state = { view: window.location.hash === '#login' || !getAuthToken() ? 'auth' : 'dashboard', authMode: 'login', user: null, creditBalance: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, role: '', jobDescription: '', type: 'Mixed Interview', difficulty: 'Intermediate', duration: '30 min', timer: 1722, question: 1, recording: false, cameraStatus: 'CAMERA_OFF', microphoneStatus: 'MIC_OFF', speaker: true, interviewState: 'IDLE', mediaStream: null, microphoneStream: null, speechRecognition: null, textToSpeech: null, transcript: '', interimTranscript: '', answerStartedAt: 0, silenceTimer: null, processingAnswer: false, isSubmitting: false, silencePrompt: false, voiceInitialized: false, sttFallback: false };
+const state = { view: window.location.hash === '#login' || !getAuthToken() ? 'auth' : 'dashboard', authMode: 'login', user: null, creditBalance: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, role: '', jobDescription: '', type: 'Mixed Interview', difficulty: 'Intermediate', duration: '30 min', timer: 1722, question: 1, recording: false, cameraStatus: 'CAMERA_OFF', microphoneStatus: 'MIC_OFF', speaker: true, interviewState: 'IDLE', mediaStream: null, microphoneStream: null, speechRecognition: null, textToSpeech: null, transcript: '', interimTranscript: '', answerStartedAt: 0, silenceTimer: null, processingAnswer: false, isSubmitting: false, silencePrompt: false, voiceInitialized: false, sttFallback: false };
 
 function openBuyPanel() {
   console.log('openBuyPanel()');
@@ -97,7 +97,11 @@ function openBuyPanel() {
   });
 }
 
-function showToast(title, detail = '') { const toast = document.createElement('div'); toast.className = 'toast'; toast.innerHTML = `<strong>${title}</strong><span>${detail}</span>`; toastRegion.append(toast); setTimeout(() => toast.remove(), 3400); }
+function escapeHtml(value) {
+  const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(value ?? '').replace(/[&<>"']/g, character => entities[character]);
+}
+function showToast(title, detail = '') { const toast = document.createElement('div'); toast.className = 'toast'; toast.innerHTML = `<strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span>`; toastRegion.append(toast); setTimeout(() => toast.remove(), 3400); }
 function icon(name) { return icons[name] || ''; }
 function formatTime(seconds) { return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`; }
 function userInitials() { return (state.user?.full_name || 'User').split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(); }
@@ -107,7 +111,7 @@ function creditsMarkup() {
   return '<button class="btn btn-secondary" id="buy-credits" type="button">Buy</button>';
 }
 function header() { return `<header class="topbar"><button class="brand" data-view="dashboard" aria-label="Go to dashboard"><span class="brand-text">InterviewAI</span></button><nav class="nav-links" aria-label="Primary"><button class="nav-link ${state.view === 'dashboard' ? 'active' : ''}" data-view="dashboard">Dashboard</button><button class="nav-link ${['resume','setup','interview'].includes(state.view) ? 'active' : ''}" data-view="resume">Practice</button><button class="nav-link ${state.view === 'history' ? 'active' : ''}" data-view="history">History</button></nav><div class="nav-actions">${creditsMarkup()}<button class="profile-chip" data-view="profile"><span class="avatar">${userInitials()}</span><span>${state.user?.full_name || 'Account'}</span><span>⌄</span></button><button class="icon-btn mobile-menu" aria-label="Open menu">☰</button></div></header>`; }
-function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, role: '', jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interimTranscript: '', feedback: null, interviewState: 'IDLE' }); }
+function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, role: '', jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interimTranscript: '', feedback: null, interviewState: 'IDLE' }); }
 async function logout() { await authApi.logout(); resetUserState(); window.history.replaceState({}, '', '#login'); render(); }
 function setupProfileMenu() { const trigger = document.querySelector('.profile-chip'); if (!trigger) return; trigger.removeAttribute('data-view'); trigger.setAttribute('aria-expanded', 'false'); const menu = document.createElement('div'); menu.className = 'profile-menu'; menu.innerHTML = '<button class="profile-menu-item" data-view="profile">Profile / Settings</button>'; trigger.parentElement.append(menu); trigger.addEventListener('click', event => { event.stopPropagation(); const open = menu.classList.toggle('open'); trigger.setAttribute('aria-expanded', String(open)); }); if (!document.body.dataset.profileMenuBound) { document.addEventListener('click', event => { const openMenu = document.querySelector('.profile-menu.open'); if (openMenu && !event.target.closest('.profile-menu') && !event.target.closest('.profile-chip')) { openMenu.classList.remove('open'); document.querySelector('.profile-chip')?.setAttribute('aria-expanded', 'false'); } }); document.body.dataset.profileMenuBound = 'true'; } }
 async function refreshCredits() {
@@ -164,45 +168,87 @@ function shell(content, noHeader = false) { app.innerHTML = `<div class="app-she
 function pageHeading(eyebrow, title, subtitle, action = '') { return `<div class="page-heading"><div><p class="eyebrow">${eyebrow}</p><h1>${title}</h1><p class="subtle">${subtitle}</p></div>${action}</div>`; }
 function dashboard() { shell(`<main class="page">${pageHeading('Wednesday, September 23', 'Good afternoon, Alex', 'Ready for your next interview?', '<button class="btn btn-primary" data-view="resume">Start new interview ' + icon('arrow') + '</button>')}<section class="stat-grid"><article class="card stat-card"><div class="stat-top"><span>Interviews completed</span><span class="stat-icon">↗</span></div><strong class="stat-value">12</strong><span class="muted">+3 this month</span></article><article class="card stat-card"><div class="stat-top"><span>Practice time</span><span class="stat-icon">◷</span></div><strong class="stat-value">8.5h</strong><span class="muted">+1.2h this month</span></article><article class="card stat-card"><div class="stat-top"><span>Average score</span><span class="stat-icon">✦</span></div><strong class="stat-value">82%</strong><span class="muted">Top 18% of users</span></article><article class="card stat-card"><div class="stat-top"><span>Current streak</span><span class="stat-icon">♢</span></div><strong class="stat-value">6 days</strong><span class="muted">Personal best: 14</span></article></section><section class="dashboard-grid"><article class="card panel"><div class="panel-heading"><h3>Recent practice</h3><button class="btn btn-quiet" data-view="history">View all ${icon('arrow')}</button></div><div class="activity-list"><div class="activity"><span class="activity-badge">✦</span><div class="activity-copy"><strong>Machine Learning Engineer</strong><span>Technical + Behavioral · 2 hours ago</span></div><span class="score-pill">82%</span></div><div class="activity"><span class="activity-badge">✦</span><div class="activity-copy"><strong>Python Developer</strong><span>Technical · Monday</span></div><span class="score-pill">88%</span></div><div class="activity"><span class="activity-badge">✦</span><div class="activity-copy"><strong>Data Scientist</strong><span>Mixed interview · Sep 18</span></div><span class="score-pill">79%</span></div></div></article><article class="card panel streak-panel"><p class="eyebrow" style="color:#78aaff">Your momentum</p><h3>Keep your streak alive</h3><p class="subtle">One focused session today keeps your progress moving.</p><div class="streak-number">6</div><span class="subtle">days in a row</span><div style="margin-top:25px"><div class="progress" style="background:#244268"><span style="width:60%;background:#68a7ff"></span></div><p class="subtle" style="font-size:12px;margin:8px 0 0">4 more days to beat your record</p></div></article></section></main>`); }
 function getLatestResume() { return state.resume || state.resumes[0] || null; }
-function canContinueToSetup() { const resume = getLatestResume(); return Boolean(resume && resume.id && !state.resumeError) || Boolean(state.resumes.length && !state.resumeError); }
-function syncResumeGate() {
-  const continueButton = document.querySelector('[data-view="setup"]');
-  const helper = document.querySelector('#resume-gate-help');
-  const enabled = canContinueToSetup();
-  if (continueButton) continueButton.disabled = !enabled;
-  if (helper) helper.textContent = enabled ? '' : 'Upload a resume to continue';
+function canContinueToSetup() {
+  return Boolean(getLatestResume()?.id && !state.resumeReplacing && !state.resumeUploading);
 }
 function syncJobSetupValidation() {
   const titleInput = document.querySelector('#role');
   const button = document.querySelector('#prepare-interview');
   const helper = document.querySelector('#job-title-help');
   const enabled = !!titleInput?.value?.trim();
-  if (button) button.disabled = !enabled;
+  if (button) {
+    button.disabled = !enabled || state.preparingInterview;
+    button.innerHTML = state.preparingInterview ? 'Starting interview…' : `Start interview ${icon('arrow')}`;
+  }
   if (helper) helper.textContent = enabled ? '' : 'Job title is required';
 }
-async function resume() {
-  let items = [];
-  try {
-    const response = await resumeApi.list();
-    items = Array.isArray(response) ? response : (response?.items ?? []);
-    state.resumes = items;
-  } catch (error) {
-    console.warn('Could not load resumes', error);
-    items = state.resumes || [];
+function resume() {
+  const saved = getLatestResume();
+  const selected = state.resumeReplacing ? null : saved;
+  const body = selected ? `
+    <div class="file-card">
+      <span class="file-icon">${icon('file')}</span>
+      <div class="file-meta">
+        <strong>${escapeHtml(selected.original_filename)}</strong>
+        <span>${(selected.file_size / 1024 / 1024).toFixed(2)} MB</span>
+      </div>
+      <button class="btn btn-secondary" id="change-resume" type="button">Change</button>
+    </div>
+    <div class="extracted" id="resume-text-panel">
+      <h3 id="resume-text-label">Extracted resume text</h3>
+      <p class="muted">We use this text to personalize your interview questions.</p>
+      <div id="resume-text-content"></div>
+    </div>` : `
+    <div class="upload-zone" id="upload-zone">
+      <div class="upload-icon">${icon('upload')}</div>
+      <h3>Drag &amp; drop your resume here</h3>
+      <button class="btn btn-secondary" id="browse-resume" type="button" ${state.resumeUploading ? 'disabled' : ''}>Browse files</button>
+      <input id="resume-input" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+      <p class="upload-help">PDF or DOCX · Maximum 10 MB</p>
+    </div>`;
+  const status = state.resumeUploading
+    ? '<p class="thinking" role="status">Extracting resume text… <i></i><i></i><i></i></p>'
+    : state.resumeError ? `<p class="resume-error" role="alert">${escapeHtml(state.resumeError)}</p>` : '';
+  shell(`<main class="page">
+    ${pageHeading('Step 1 of 2', 'Build your personalized interview', 'Upload a resume to practice questions based on your experience.')}
+    <section class="card form-card">
+      <div id="resume-result">${body}${status}</div>
+      <div class="resume-actions">
+        ${state.resumeReplacing && saved ? `<button class="btn btn-secondary" id="use-saved-resume" type="button" ${state.resumeUploading ? 'disabled' : ''}>Use saved resume</button>` : ''}
+        <button class="btn btn-primary" data-view="setup" ${canContinueToSetup() ? '' : 'disabled'}>Continue to job setup ${icon('arrow')}</button>
+      </div>
+    </section>
+  </main>`);
+  if (selected) showResumeText(selected);
+}
+
+async function showResumeText(selected) {
+  const content = document.querySelector('#resume-text-content');
+  const token = getAuthToken();
+  if (selected.extracted_text === undefined) {
+    content.textContent = 'Loading extracted text…';
+    try {
+      selected = await resumeApi.get(selected.id);
+      if (!content.isConnected || token !== getAuthToken()) return;
+      state.resume = selected;
+    } catch (error) {
+      if (content.isConnected) content.textContent = normalizeApiError(error, 'Could not load the extracted text.');
+      return;
+    }
   }
-  const savedResume = items.find(item => item.id === state.resume?.id) || items[0] || null;
-  if (savedResume) {
-    state.resume = { ...savedResume, name: savedResume.original_filename || savedResume.name };
-    if (!state.resumeSelectionMode || state.resumeSelectionMode === 'upload') state.resumeSelectionMode = 'selected';
-    shell(`<main class="page">${pageHeading('Step 1 of 3', 'Build your personalized interview', 'Your saved resume is ready to use.')}<section class="card form-card"><div class="file-card"><span class="file-icon">${icon('file')}</span><div class="file-meta"><strong>Using resume: ${state.resume.name || state.resume.original_filename || 'Resume'}</strong><span>Saved for this account</span></div><button class="btn btn-secondary" type="button" data-resume-change="true">Change</button></div><div style="display:flex;justify-content:flex-end;align-items:center;flex-direction:column;gap:8px;margin-top:24px"><button class="btn btn-primary" data-view="setup" ${canContinueToSetup() ? '' : 'disabled'}>Continue ${icon('arrow')}</button><p id="resume-gate-help" class="muted" style="margin:0;min-height:20px;">${canContinueToSetup() ? '' : 'Upload a resume to continue'}</p></div></section></main>`);
+  if (!selected.extracted_text) {
+    content.textContent = 'This saved resume has no extracted text. Upload a readable copy to personalize your questions.';
     return;
   }
-  state.resume = null;
-  state.resumeSelectionMode = 'upload';
-  shell(`<main class="page">${pageHeading('Step 1 of 3', 'Build your personalized interview', "Upload your resume and we'll tailor the interview to your experience.")}<section class="card form-card"><div class="upload-zone" id="upload-zone"><div class="upload-icon">${icon('upload')}</div><h3>Drag & drop your resume here</h3><p class="subtle" style="margin-bottom:0">or <label for="resume-input">browse files</label></p><input id="resume-input" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><p class="upload-help">PDF or DOCX · Maximum 10MB</p></div><div id="resume-result"></div><div style="display:flex;justify-content:flex-end;align-items:center;flex-direction:column;gap:8px;margin-top:24px"><button class="btn btn-primary" data-view="setup" ${canContinueToSetup() ? '' : 'disabled'}>Continue ${icon('arrow')}</button><p id="resume-gate-help" class="muted" style="margin:0;min-height:20px;">${canContinueToSetup() ? '' : 'Upload a resume to continue'}</p></div></section></main>`);
+  const preview = document.createElement('div');
+  preview.className = 'resume-text';
+  preview.tabIndex = 0;
+  preview.setAttribute('role', 'region');
+  preview.setAttribute('aria-labelledby', 'resume-text-label');
+  preview.textContent = selected.extracted_text;
+  content.replaceChildren(preview);
 }
-function resumeResult() { const file = state.resume || (state.resumes[0] && { name: state.resumes[0].original_filename, size: `${(state.resumes[0].file_size / 1024 / 1024).toFixed(1)} MB`, id: state.resumes[0].id, parsed: state.resumes[0].parsed_profile_json || {}, extracted_text_preview: state.resumes[0].extracted_text_preview || state.resumes[0].extracted_text || '' }); if (!file) return emptyState('No resume uploaded', 'Upload a PDF or DOCX to personalize your interview.'); const parsed = file.parsed || {}; const skills = Array.isArray(parsed.skills) ? parsed.skills : []; const summary = parsed.summary || 'No summary available.'; const experienceYears = parsed.experience_years ?? (parsed.experience ? parsed.experience.length : 0); const preview = file.warning || file.extracted_text_preview || 'No extracted text preview available.'; const errorBanner = file.warning ? `<div class="error-banner" style="margin-top:12px;color:#fca5a5;background:rgba(127,29,29,0.35);border:1px solid rgba(252,165,165,0.4);padding:10px 12px;border-radius:10px;">${file.warning}</div>` : ''; return `<div class="file-card"><span class="file-icon">${icon('file')}</span><div class="file-meta"><strong>${file.name || file.original_filename || 'Resume'}</strong><span>${file.size || 'Uploaded'} · <span style="color:var(--green)">Resume analyzed</span></span></div><button class="icon-btn" id="remove-resume" aria-label="Remove resume">×</button></div>${errorBanner}<div class="extracted"><div class="panel-heading"><div><h3>Resume analysis</h3><span class="muted">We’ll use this context to personalize your questions.</span></div></div><details open><summary style="cursor:pointer;font-weight:600;margin-bottom:10px;">Extracted preview</summary><p class="subtle" style="white-space:pre-wrap;margin-top:12px;max-height:180px;overflow:auto;">${preview}</p></details><div style="margin-top:14px"><strong class="muted" style="font-size:12px;display:block;margin-bottom:8px">Parsed profile</strong><ul class="tag-list" style="margin:0 0 10px;">${skills.length ? skills.slice(0, 8).map(skill => `<li class="tag">${skill}</li>`).join('') : '<li class="tag">No skills detected</li>'}</ul><p class="subtle" style="margin:0 0 8px;"><strong>Experience:</strong> ${experienceYears} years</p><p class="subtle" style="margin:0;"><strong>Summary:</strong> ${summary}</p></div></div>`; }
-function setup() { shell(`<main class="page">${pageHeading('Step 2 of 2', 'What role are you preparing for?', 'Tell us what you are aiming for so every question feels relevant.')}<section class="card form-card"><div class="field"><label for="role">Target job title</label><input id="role" value="${state.role || ''}" placeholder="e.g. Machine Learning Engineer"></div><p id="job-title-help" class="muted" style="min-height:18px;margin:0 0 8px;">${state.role?.trim() ? '' : 'Job title is required'}</p><div class="field"><label for="description">Paste the job description <span class="muted">(optional)</span></label><textarea id="description" placeholder="Paste the job description here (optional)">${state.jobDescription || ''}</textarea></div><div class="field"><label>Interview type</label><div class="option-grid">${['Technical Interview','HR Interview','Behavioral Interview','Mixed Interview'].map(x => `<button class="option ${state.type === x ? 'selected' : ''}" data-option="type" data-value="${x}"><strong>${x}</strong><span>${x === 'Mixed Interview' ? 'A balanced session' : 'Focused practice'}</span></button>`).join('')}</div></div><div class="form-row"><div class="field"><label>Difficulty</label><div class="option-grid three">${['Beginner','Intermediate','Advanced'].map(x => `<button class="option ${state.difficulty === x ? 'selected' : ''}" data-option="difficulty" data-value="${x}"><strong>${x}</strong></button>`).join('')}</div></div><div class="field"><label>Duration</label><div class="option-grid three">${['15 min','30 min','45 min','60 min'].map(x => `<button class="option ${state.duration === x ? 'selected' : ''}" data-option="duration" data-value="${x}"><strong>${x}</strong></button>`).join('')}</div></div></div><div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><button class="btn btn-secondary" data-view="resume">Back</button><button class="btn btn-primary" id="prepare-interview" ${state.role?.trim() ? '' : 'disabled'}>Start interview ${icon('arrow')}</button></div></section></main>`); }
+function setup() { shell(`<main class="page">${pageHeading('Step 2 of 2', 'What role are you preparing for?', 'Tell us what you are aiming for so every question feels relevant.')}<section class="card form-card"><div class="field"><label for="role">Target job title</label><input id="role" value="${escapeHtml(state.role)}" placeholder="e.g. Machine Learning Engineer"></div><p id="job-title-help" class="muted" style="min-height:18px;margin:0 0 8px;">${state.role?.trim() ? '' : 'Job title is required'}</p><div class="field"><label for="description">Paste the job description <span class="muted">(optional)</span></label><textarea id="description" placeholder="Paste the job description here (optional)">${escapeHtml(state.jobDescription)}</textarea></div><div class="field"><label>Interview type</label><div class="option-grid">${['Technical Interview','HR Interview','Behavioral Interview','Mixed Interview'].map(x => `<button class="option ${state.type === x ? 'selected' : ''}" data-option="type" data-value="${x}"><strong>${x}</strong><span>${x === 'Mixed Interview' ? 'A balanced session' : 'Focused practice'}</span></button>`).join('')}</div></div><div class="form-row"><div class="field"><label>Difficulty</label><div class="option-grid three">${['Beginner','Intermediate','Advanced'].map(x => `<button class="option ${state.difficulty === x ? 'selected' : ''}" data-option="difficulty" data-value="${x}"><strong>${x}</strong></button>`).join('')}</div></div><div class="field"><label>Duration</label><div class="option-grid three">${['15 min','30 min','45 min','60 min'].map(x => `<button class="option ${state.duration === x ? 'selected' : ''}" data-option="duration" data-value="${x}"><strong>${x}</strong></button>`).join('')}</div></div></div><div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><button class="btn btn-secondary" data-view="resume">Back</button><button class="btn btn-primary" id="prepare-interview" ${state.role?.trim() ? '' : 'disabled'}>Start interview ${icon('arrow')}</button></div></section></main>`); }
 function auth() { const registering = state.authMode === 'register'; shell(`<main class="page"><section class="card form-card auth-card"><p class="eyebrow">${registering ? 'Get started' : 'Welcome back'}</p><h1>${registering ? 'Create your InterviewAI account' : 'Sign in to InterviewAI'}</h1><p class="subtle">${registering ? 'Start personalized interview practice with your own account.' : 'Continue your personalized interview practice.'}</p>${registering ? '<div class="field"><label for="auth-name">Full name</label><input id="auth-name" type="text" autocomplete="name" placeholder="Your full name"></div>' : ''}<div class="field"><label for="auth-email">Email</label><input id="auth-email" type="email" autocomplete="email" placeholder="you@example.com"></div><div class="field"><label for="auth-password">Password</label><input id="auth-password" type="password" autocomplete="new-password" placeholder="Your password"></div><button class="btn btn-primary" id="auth-submit" style="width:100%">${registering ? 'Sign up' : 'Sign in'}</button><button class="btn btn-quiet" id="auth-switch" type="button" style="width:100%;margin-top:10px">${registering ? 'Sign in' : 'Sign up'}</button><p id="auth-error" class="subtle" role="alert" style="margin:14px 0 0"></p></section></main>`, true); }
 // Email verification UI disabled — re-enable later. Backend support retained.
 function verification() { shell(`<main class="page"><section class="card form-card auth-card"><p class="eyebrow">Almost there</p><h1>Verify your email</h1><p class="subtle">Enter the verification token from your email to activate your account.</p><div class="field"><label for="verification-token">Verification token</label><input id="verification-token" type="text" value="${state.verificationToken}" placeholder="Paste your token"></div><button class="btn btn-primary" id="verify-submit" style="width:100%">Verify email</button><p id="verification-error" class="subtle" role="alert" style="margin:14px 0 0"></p></section></main>`, true); }
@@ -576,7 +622,7 @@ function realtimeLiveInterview() {
     <header class="live-topbar"><div><span class="live-kicker">InterviewAI</span><strong>Live interview</strong></div><div class="live-session">${creditsMarkup()} <span class="live-divider"></span>Question ${state.question} of 10 <span class="live-divider"></span><span id="timer">${formatTime(state.timer)}</span></div></header>
     <div class="live-status" aria-live="polite"><strong id="stage-status">${status}</strong></div>
     <section class="live-stage"><div class="candidate-tile participant user-participant"><video id="user-video" autoplay playsinline muted></video><span class="participant-label">You</span><span class="participant-state" id="camera-status">Camera off</span></div><div class="ai-tile participant ai-participant" id="ai-presence"><div class="video-avatar">AI</div><strong>AI Interviewer</strong><span class="participant-state" id="voice-status">${status}</span></div><div class="stage-timer"><span>Time remaining</span><strong>${formatTime(state.timer)}</strong></div></section>
-    <section class="live-workspace"><article class="interviewer-card"><div class="card-eyebrow"><span>AI INTERVIEWER</span><span class="question-count">Question ${state.question} of 10</span></div><h1>${state.remoteQuestion || 'Waiting for interviewer...'}</h1><span class="question-topic">${state.type.replace(' Interview', '')}</span></article><article class="transcript-card"><div class="transcript-heading"><strong>${candidateSpeaking ? 'Listening...' : 'Your response'}</strong></div><p id="live-transcript-text">${state.silencePrompt ? 'Take your time. You can also type your answer below.' : (transcript || 'Listening...')}</p>${state.silencePrompt ? '<button class="btn btn-secondary" id="repeat-question" type="button">Repeat question</button>' : ''}${showManualAnswer ? '<div class="manual-answer"><textarea id="manual-answer-input" rows="3" placeholder="Type your answer here… (or say \'skip\' to move on)" aria-label="Type your answer"></textarea><button class="btn btn-primary" id="manual-answer-submit" type="button">Submit answer</button><button class="btn btn-quiet" id="skip-question" type="button" style="margin-top:8px">Skip question</button></div>' : ''}</article></section>
+    <section class="live-workspace"><article class="interviewer-card"><div class="card-eyebrow"><span>AI INTERVIEWER</span><span class="question-count">Question ${state.question} of 10</span></div><h1>${escapeHtml(state.remoteQuestion || 'Waiting for interviewer...')}</h1><span class="question-topic">${state.type.replace(' Interview', '')}</span></article><article class="transcript-card"><div class="transcript-heading"><strong>${candidateSpeaking ? 'Listening...' : 'Your response'}</strong></div><p id="live-transcript-text">${state.silencePrompt ? 'Take your time. You can also type your answer below.' : (transcript || 'Listening...')}</p>${state.silencePrompt ? '<button class="btn btn-secondary" id="repeat-question" type="button">Repeat question</button>' : ''}${showManualAnswer ? '<div class="manual-answer"><textarea id="manual-answer-input" rows="3" placeholder="Type your answer here… (or say \'skip\' to move on)" aria-label="Type your answer"></textarea><button class="btn btn-primary" id="manual-answer-submit" type="button">Submit answer</button><button class="btn btn-quiet" id="skip-question" type="button" style="margin-top:8px">Skip question</button></div>' : ''}</article></section>
     <div class="live-controls"><div class="control-group"><button class="live-control" id="camera-toggle" aria-label="Toggle camera">${icon('video')}<span id="camera-control-label">Camera</span></button><button class="live-control" id="retry-mic" aria-label="Toggle microphone">${icon('mic')}<span id="microphone-status">Microphone</span></button><button class="live-control" id="speaker-toggle" aria-label="Toggle speaker">${icon('speaker')}<span>Speaker</span></button></div><button class="btn btn-danger end" id="end-interview">End interview</button></div>
   </main>`);
   updateRealtimeMediaUi();
@@ -662,7 +708,17 @@ function bindEvents() {
   });
   document.querySelector('#profile-logout')?.addEventListener('click', logout);
   document.querySelector('#profile-remove-data')?.addEventListener('click', removeUserData);
-  document.querySelector('[data-resume-change="true"]')?.addEventListener('click', () => { state.resumeSelectionMode = 'upload'; render(); });
+  document.querySelector('#change-resume')?.addEventListener('click', () => {
+    state.resumeReplacing = true;
+    render();
+    document.querySelector('#browse-resume')?.focus();
+  });
+  document.querySelector('#use-saved-resume')?.addEventListener('click', () => {
+    if (state.resumeUploading) return;
+    state.resumeReplacing = false;
+    state.resumeError = null;
+    render();
+  });
   document.querySelectorAll('[data-resume-remove]').forEach(button => button.addEventListener('click', async () => {
     const id = button.dataset.resumeRemove;
     if (!id) return;
@@ -677,6 +733,7 @@ function bindEvents() {
   }));
   document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', async () => {
     const nextView = button.dataset.view;
+    if (nextView === 'setup' && !canContinueToSetup()) return;
     if (state.view === 'interview' && ['dashboard', 'history', 'profile'].includes(nextView)) {
       showLeaveWarning(async () => {
         try {
@@ -698,18 +755,28 @@ function bindEvents() {
   document.querySelectorAll('.filter').forEach(button => button.addEventListener('click', () => { document.querySelectorAll('.filter').forEach(item => item.classList.remove('active')); button.classList.add('active'); showToast('Filter updated', `Showing ${button.textContent.toLowerCase()} sessions.`); }));
   document.querySelectorAll('.review-toggle').forEach(button => button.addEventListener('click', () => button.closest('.review-item').classList.toggle('open')));
   document.querySelectorAll('.switch').forEach(button => button.addEventListener('click', () => button.classList.toggle('on')));
-  const input = document.querySelector('#resume-input'); const zone = document.querySelector('#upload-zone');
-  if (input && zone) { input.addEventListener('change', event => handleFile(event.target.files[0])); ['dragenter','dragover'].forEach(type => zone.addEventListener(type, event => { event.preventDefault(); zone.classList.add('dragover'); })); ['dragleave','drop'].forEach(type => zone.addEventListener(type, event => { event.preventDefault(); zone.classList.remove('dragover'); })); zone.addEventListener('drop', event => handleFile(event.dataTransfer.files[0])); if (state.resume) document.querySelector('#resume-result').innerHTML = resumeResult(); }
-    if (input && zone) { input.addEventListener('change', event => handleFile(event.target.files[0])); ['dragenter','dragover'].forEach(type => zone.addEventListener(type, event => { event.preventDefault(); zone.classList.add('dragover'); })); ['dragleave','drop'].forEach(type => zone.addEventListener(type, event => { event.preventDefault(); zone.classList.remove('dragover'); })); zone.addEventListener('drop', event => handleFile(event.dataTransfer.files[0])); if (state.resume || state.resumes.length) document.querySelector('#resume-result').innerHTML = resumeResult(); }
-  document.querySelector('#remove-resume')?.addEventListener('click', () => { state.resume = null; state.resumeError = null; render(); });
+  const input = document.querySelector('#resume-input');
+  const zone = document.querySelector('#upload-zone');
+  if (input && zone) {
+    document.querySelector('#browse-resume').addEventListener('click', () => input.click());
+    input.addEventListener('change', () => handleFile(input.files[0]));
+    for (const event of ['dragenter', 'dragover']) {
+      zone.addEventListener(event, e => { e.preventDefault(); zone.classList.add('dragover'); });
+    }
+    zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+    zone.addEventListener('drop', event => {
+      event.preventDefault();
+      zone.classList.remove('dragover');
+      handleFile(event.dataTransfer.files[0]);
+    });
+  }
   document.querySelector('#auth-switch')?.addEventListener('click', () => { state.authMode = state.authMode === 'login' ? 'register' : 'login'; render(); });
   document.querySelector('#auth-submit')?.addEventListener('click', async () => { const error = document.querySelector('#auth-error'); try { const payload = { email: document.querySelector('#auth-email').value, password: document.querySelector('#auth-password').value }; if (state.authMode === 'register') { await authApi.register({ ...payload, full_name: document.querySelector('#auth-name').value }); state.view = 'dashboard'; window.history.replaceState({}, '', window.location.pathname); render(); await loadUserData(); return; } await authApi.login(payload); state.view = 'dashboard'; window.history.replaceState({}, '', window.location.pathname); render(); await loadUserData(); } catch (authError) { if (error) error.textContent = normalizeApiError(authError); } });
-  function render() { ({ dashboard: accountDashboard, resume, setup, interview: realtimeLiveInterview, results: resultsFromApi, history: accountHistory, profile: accountProfile, auth }[state.view] || accountDashboard)(); }
   document.querySelector('#role')?.addEventListener('input', event => { state.role = event.target.value; state.jobDescription = document.querySelector('#description')?.value || ''; syncJobSetupValidation(); });
   document.querySelector('#description')?.addEventListener('input', event => { state.jobDescription = event.target.value; });
   const setupButton = document.querySelector('#prepare-interview');
-  if (setupButton) { setupButton.disabled = !String(state.role || '').trim(); }
-  document.querySelector('#prepare-interview')?.addEventListener('click', async () => { state.role = (document.querySelector('#role')?.value || '').trim(); state.jobDescription = document.querySelector('#description')?.value || ''; if (!state.role) { syncJobSetupValidation(); showToast('Job title is required'); return; } showToast('Preparing your interview', 'Generating personalized questions...'); if (getAuthToken()) { try { const job = await api('/api/jobs', { method: 'POST', body: JSON.stringify({ title: state.role, job_description: state.jobDescription }) }); const interview = await interviewApi.create({ job_id: job.id, resume_id: state.resume?.id || null, interview_type: state.type, difficulty: state.difficulty, duration_target_minutes: Number.parseInt(state.duration, 10) }); state.interviewId = interview.id; await interviewApi.start(state.interviewId); const question = await interviewApi.currentQuestion(state.interviewId); state.currentQuestionId = question.id; state.remoteQuestion = question.question_text; state.question = question.question_number; state.view = 'interview'; render(); return; } catch (error) { if (error?.status === 402 || error?.detail === 'no_credits') { openBuyPanel(); return; } showToast('Interview setup failed', error.message); return; } } state.view = 'interview'; render(); });
+  if (setupButton) syncJobSetupValidation();
+  setupButton?.addEventListener('click', prepareInterview);
   document.querySelector('[data-view="interview"]')?.addEventListener('click', async () => { if (getAuthToken() && state.interviewId) { try { await ensureInterviewStarted(); render(); } catch (error) { showToast('Interview could not start', error.message); } } });
   document.querySelector('#camera-toggle')?.addEventListener('click', toggleCamera);
   document.querySelector('#speaker-toggle')?.addEventListener('click', event => { state.speaker = !state.speaker; if (!state.speaker) { state.textToSpeech?.stop(); if (state.interviewState === 'AI_SPEAKING') beginListening(); } updateRealtimeMediaUi(); showToast(state.speaker ? 'Speaker on' : 'Speaker off'); });
@@ -718,14 +785,92 @@ function bindEvents() {
   document.querySelector('#repeat-question')?.addEventListener('click', () => { state.silencePrompt = false; render(); speakCurrentQuestion(); });
   document.querySelector('#manual-answer-submit')?.addEventListener('click', () => { const value = document.querySelector('#manual-answer-input')?.value?.trim(); if (value) { state.transcript = value; submitVoiceAnswer(); } });
 }
-async function handleFile(file) { if (!file) return; const valid = ['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document']; if (!valid.includes(file.type) && !/\.(pdf|docx)$/i.test(file.name)) { state.resume = null; state.resumeError = 'Please upload a PDF or DOCX under 10MB.'; if (document.querySelector('#resume-result')) document.querySelector('#resume-result').innerHTML = `<div class="error-banner" style="color:#fca5a5;background:rgba(127,29,29,0.35);border:1px solid rgba(252,165,165,0.4);padding:10px 12px;border-radius:10px;">Please upload a PDF or DOCX under 10MB.</div>`; syncResumeGate(); showToast('Resume upload failed', 'Please upload a PDF or DOCX under 10MB.'); return; } if (file.size > 10 * 1024 * 1024) { state.resume = null; state.resumeError = 'Please choose a file under 10MB.'; if (document.querySelector('#resume-result')) document.querySelector('#resume-result').innerHTML = `<div class="error-banner" style="color:#fca5a5;background:rgba(127,29,29,0.35);border:1px solid rgba(252,165,165,0.4);padding:10px 12px;border-radius:10px;">Please choose a file under 10MB.</div>`; syncResumeGate(); showToast('Resume upload failed', 'Please choose a file under 10MB.'); return; }
-  state.resume = { name: file.name, size: `${(file.size / 1024 / 1024).toFixed(1)} MB`, parsed: {}, extracted_text_preview: '', warning: null }; state.resumeError = null; const result = document.querySelector('#resume-result'); if (result) result.innerHTML = `<div class="thinking" style="margin-top:18px">${icon('spark')} Analyzing resume... <i></i><i></i><i></i></div>`;
-  if (getAuthToken()) { try { const uploaded = await resumeApi.upload(file); state.resume = { ...state.resume, id: uploaded.id, name: uploaded.original_filename || file.name, size: `${(uploaded.file_size / 1024 / 1024).toFixed(1)} MB`, extracted_text_preview: uploaded.extracted_text_preview || '', parsed: uploaded.parsed || {}, warning: uploaded.warning || null }; state.resumeError = null; } catch (error) { state.resumeError = error.message; state.resume = { name: file.name, size: `${(file.size / 1024 / 1024).toFixed(1)} MB`, warning: error.message, parsed: {}, extracted_text_preview: '', error: true }; showToast('Resume upload failed', error.message); } }
-  const finalResult = document.querySelector('#resume-result'); if (finalResult) { finalResult.innerHTML = resumeResult(); bindEvents(); syncResumeGate(); if (!state.resumeError) showToast('Resume analyzed', 'Your interview context is ready.'); }
+async function handleFile(file) {
+  if (!file || state.resumeUploading) return;
+  if (!/\.(pdf|docx)$/i.test(file.name)) {
+    state.resumeError = 'Choose a PDF or DOCX file.';
+    render();
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    state.resumeError = 'Choose a file no larger than 10 MB.';
+    render();
+    return;
+  }
+  const token = getAuthToken();
+  state.resumeUploading = true;
+  state.resumeError = null;
+  render();
+  try {
+    const uploaded = await resumeApi.upload(file);
+    if (token !== getAuthToken()) return;
+    const { extracted_text, ...metadata } = uploaded;
+    state.resumes = [metadata, ...state.resumes.filter(item => item.id !== metadata.id)];
+    state.resume = uploaded;
+    state.resumeReplacing = false;
+  } catch (error) {
+    if (error.status === 401) {
+      resetUserState();
+      render();
+    } else if (token === getAuthToken()) {
+      state.resumeError = normalizeApiError(error, 'Could not upload the resume. Try again.');
+    }
+  } finally {
+    if (token === getAuthToken()) {
+      state.resumeUploading = false;
+      if (state.view === 'resume') {
+        render();
+        if (!state.resumeError) document.querySelector('[data-view="setup"]')?.focus();
+      }
+    }
+  }
+}
+
+async function prepareInterview() {
+  if (state.preparingInterview || !canContinueToSetup()) return;
+  const token = getAuthToken();
+  const title = state.role.trim();
+  if (!token || !title) return;
+  const options = {
+    resume_id: getLatestResume().id,
+    interview_type: state.type,
+    difficulty: state.difficulty,
+    duration_target_minutes: Number.parseInt(state.duration, 10),
+  };
+  state.preparingInterview = true;
+  syncJobSetupValidation();
+  try {
+    const job = await api('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ title, job_description: state.jobDescription }),
+    });
+    const interview = await interviewApi.create({ ...options, job_id: job.id });
+    if (state.view !== 'setup' || token !== getAuthToken()) return;
+    await interviewApi.start(interview.id);
+    const question = await interviewApi.currentQuestion(interview.id);
+    if (state.view !== 'setup' || token !== getAuthToken()) return;
+    Object.assign(state, {
+      interviewId: interview.id,
+      currentQuestionId: question.id,
+      remoteQuestion: question.question_text,
+      question: question.question_number,
+      view: 'interview',
+    });
+    render();
+  } catch (error) {
+    if (state.view !== 'setup') return;
+    if (error.status === 402) openBuyPanel();
+    else showToast('Interview setup failed', normalizeApiError(error));
+  } finally {
+    state.preparingInterview = false;
+    if (state.view === 'setup') syncJobSetupValidation();
+  }
 }
 function showEndModal() { const backdrop = document.createElement('div'); backdrop.className = 'modal-backdrop'; backdrop.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="end-title"><p class="eyebrow">Finish session</p><h2 id="end-title">End this interview?</h2><p class="subtle">Your progress will be saved and you will receive a performance summary.</p><div class="modal-actions"><button class="btn btn-secondary" id="cancel-end">Cancel</button><button class="btn btn-danger" id="confirm-end">End interview</button></div></div>`; document.body.append(backdrop); backdrop.querySelector('#cancel-end').addEventListener('click', () => backdrop.remove()); backdrop.querySelector('#confirm-end').addEventListener('click', async () => { cleanupRealtimeInterview(); if (getAuthToken() && state.interviewId) { try { await interviewApi.end(state.interviewId); state.creditBalance = (await userApi.credits()).balance_minutes; } catch (error) { showToast('Could not save interview', error.message); return; } } backdrop.remove(); state.interviewState = 'INTERVIEW_COMPLETE'; state.view = 'results'; render(); }); }
 window.onbeforeunload = null;
-const tabTitleAnimation = useTabTitleAnimation();
+const tabTitleAnimation = useTabTitleAnimation({
+  nameResolver: () => state.user?.full_name,
+});
 window.addEventListener('beforeunload', tabTitleAnimation.cleanup);
 
 try {

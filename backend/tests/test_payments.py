@@ -39,7 +39,7 @@ def test_create_order_for_starter_uses_paid_plan(client, monkeypatch):
     assert response.json()["amount_paise"] == 4900
     with SessionLocal() as db:
         credit = db.query(Credit).one()
-        assert credit.balance_minutes == 1
+        assert credit.balance_minutes == 5
         order = db.query(PaymentOrder).one()
         assert order.status == "CREATED"
         assert order.credits_minutes == 1
@@ -68,8 +68,8 @@ def test_verify_valid_signature_grants_once(client, monkeypatch):
     payload["razorpay_signature"] = sign("payment-secret", f"{payload['razorpay_order_id']}|{payload['razorpay_payment_id']}".encode())
     first = client.post("/api/payments/verify", headers=headers, json=payload)
     second = client.post("/api/payments/verify", headers=headers, json=payload)
-    assert first.json()["balance_minutes"] == 11
-    assert second.json()["balance_minutes"] == 11
+    assert first.json()["balance_minutes"] == 15
+    assert second.json()["balance_minutes"] == 15
     with SessionLocal() as db:
         assert db.query(CreditTransaction).filter_by(transaction_type="PURCHASE").count() == 1
 

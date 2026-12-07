@@ -1,4 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import fitz
+
+from app.schemas.ai import CandidateProfile
+from app.services.llm.base import LLMResult
+from app.services.llm.qwen_provider import LLMProviderError
+from app.services.llm.structured_service import StructuredLLMService
 
 
 def auth_headers(client, email):
@@ -43,6 +50,7 @@ def test_upload_returns_extracted_text(client):
     payload = response.json()
     assert payload["extracted_text_preview"]
     assert "Candidate Python FastAPI experience" in payload["extracted_text_preview"]
+    assert payload["extracted_text"] == "Candidate Python FastAPI experience"
     assert payload["parsed"]["skills"]
     assert payload["parsed"]["summary"]
 
@@ -54,13 +62,73 @@ def test_upload_invalid_returns_error(client):
     assert "Only PDF and DOCX resumes" in response.json()["detail"]
 
 
-def test_upload_scanned_pdf_returns_warning(client):
+def test_upload_blank_pdf_returns_error(client):
     headers = auth_headers(client, "resume-scanned@example.com")
     document = fitz.open()
     page = document.new_page()
     page.insert_text((72, 72), " ")
     payload = document.tobytes()
     document.close()
-    response = client.post("/api/resumes/upload", headers=headers, files={"file": ("scan.pdf", payload, "application/pdf")})
+    response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", payload, "application/pdf")})
     assert response.status_code == 422
     assert "Could not extract text from this PDF" in response.json()["detail"]
+
+
+def test_resume_prepares_opening_from_full_text(client, monkeypatch):
+    question = "How did you prevent double bookings in your calendar scheduler?"
+    analyzed_text = []
+
+    async def analyze_resume(self, text):
+        analyzed_text.append(text)
+        return CandidateProfile(interview_questions=[question]), LLMResult(text="{}")
+
+    async def fail_if_regenerated(self, context):
+        raise AssertionError("The opening question was already prepared")
+
+    monkeypatch.setattr(StructuredLLMService, "analyze_resume", analyze_resume)
+    monkeypatch.setattr(StructuredLLMService, "generate_question", fail_if_regenerated)
+    headers = auth_headers(client, "prepared-opening@example.com")
+    with fitz.open() as document:
+        page = document.new_page()
+        for line in range(20):
+            page.insert_text((72, 72 + line * 22), f"Project {line}: Developed a reliable Python API for customers.")
+        document.new_page().insert_text((72, 72), "Final project: Built a calendar scheduler.")
+        content = document.tobytes()
+
+    response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", content, "application/pdf")})
+    assert response.status_code == 201
+    resume = response.json()
+    assert resume["extracted_text"].endswith("Final project: Built a calendar scheduler.")
+    assert analyzed_text == [resume["extracted_text"]]
+    detail = client.get(f"/api/resumes/{resume['id']}", headers=headers).json()
+    assert detail["extracted_text"] == resume["extracted_text"]
+    assert "interview_questions" not in detail["parsed_profile_json"]
+    assert "extracted_text" not in client.get("/api/resumes", headers=headers).json()[0]
+
+    request = {"resume_id": resume["id"], "interview_type": "Mixed", "difficulty": "Intermediate", "duration_target_minutes": 30}
+    interview_id = client.post("/api/interviews", headers=headers, json=request).json()["id"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        starts = [pool.submit(client.post, f"/api/interviews/{interview_id}/start", headers=headers) for _ in range(2)]
+        assert [start.result().status_code for start in starts] == [200, 200]
+    current = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
+    assert current["question_text"].endswith(question)
+
+
+def test_resume_is_still_available_if_llm_fails(client, monkeypatch):
+    async def provider_unavailable(self, text):
+        raise LLMProviderError("The provider is temporarily unavailable")
+
+    monkeypatch.setattr(StructuredLLMService, "analyze_resume", provider_unavailable)
+    monkeypatch.setattr(StructuredLLMService, "generate_question", provider_unavailable)
+    headers = auth_headers(client, "resume-provider-down@example.com")
+    response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")})
+    assert response.status_code == 201
+    resume = response.json()
+    detail = client.get(f"/api/resumes/{resume['id']}", headers=headers).json()
+    assert detail["extracted_text"] == resume["extracted_text"]
+    assert "python" in detail["parsed_profile_json"]["skills"]
+    request = {"resume_id": resume["id"], "interview_type": "Mixed", "difficulty": "Intermediate", "duration_target_minutes": 30}
+    interview_id = client.post("/api/interviews", headers=headers, json=request).json()["id"]
+    assert client.post(f"/api/interviews/{interview_id}/start", headers=headers).status_code == 200
+    current = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
+    assert current["question_text"].endswith("Could you describe a project where you used python?")

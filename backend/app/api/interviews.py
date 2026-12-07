@@ -5,12 +5,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
 from app.db.database import get_db
-from app.db.models.domain import Answer, Feedback, Interview, InterviewQuestion, InterviewStatus, Job, Resume
+from app.db.models.domain import Answer, Credit, Feedback, Interview, InterviewQuestion, InterviewStatus, Job, Resume
 from app.db.models.user import User
 from app.schemas.domain import AnswerCreate, AnswerResponse, FeedbackResponse, InterviewCreate, InterviewResponse, QuestionResponse
 from app.schemas.ai import FinalFeedback
@@ -111,6 +111,8 @@ def _unique_next_question_text(interview: Interview, db: Session, base_question_
 
 def interviewer_context(interview: Interview, user: User, db: Session, instruction: str) -> str:
     resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
+    profile = resume.parsed_profile_json if resume and not resume.deleted_at else {}
+    resume_text = resume.extracted_text[:8000] if resume and not resume.deleted_at and not profile.get("interview_questions") else ""
     job = db.get(Job, interview.job_id) if interview.job_id else None
     history = []
     questions = db.scalars(select(InterviewQuestion).where(InterviewQuestion.interview_id == interview.id).order_by(InterviewQuestion.question_number)).all()
@@ -123,7 +125,7 @@ def interviewer_context(interview: Interview, user: User, db: Session, instructi
     return (
         f"Candidate name: {user.full_name}\n"
         f"Role: {job.title if job else 'Target role'}\n"
-        f"Resume summary: {(resume.parsed_profile_json if resume else {})}\n"
+        f"Resume summary: {profile}\n"
         f"Job description: {(job.job_description if job else '')[:12000]}\n"
         f"Job analysis: {(job.parsed_analysis_json if job else {})}\n"
         f"Interview type: {interview.interview_type}\n"
@@ -132,7 +134,8 @@ def interviewer_context(interview: Interview, user: User, db: Session, instructi
         f"Previous questions and answers:\n{'\n'.join(history) or '[none]'}\n"
         f"Current question number: {len(questions) + 1}\n"
         f"Maximum questions: {get_settings().max_interview_questions}\n"
-        f"Instruction: Generate the next thing the interviewer should say. {instruction}"
+        f"Instruction: Generate the next thing the interviewer should say. {instruction}\n"
+        f"Resume text for extra context: {resume_text}"
     )
 
 
@@ -187,24 +190,63 @@ async def start_interview(interview_id: UUID, user: Annotated[User, Depends(curr
     interview = owned_interview(interview_id, user.id, db)
     if interview.status not in (InterviewStatus.CREATED, InterviewStatus.IN_PROGRESS):
         raise HTTPException(status_code=409, detail="Interview cannot be started")
-    interview.status = InterviewStatus.IN_PROGRESS
+    existing_question = db.scalar(select(InterviewQuestion.id).where(InterviewQuestion.interview_id == interview.id).limit(1))
+    if existing_question and interview.status == InterviewStatus.IN_PROGRESS:
+        return interview
+    no_credits = JSONResponse(
+        status_code=402,
+        content={"detail": "no_credits", "message": "You've used all your interviews. Buy more to continue."},
+    )
+    question = None
+    result = None
+    if not existing_question:
+        resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
+        profile = resume.parsed_profile_json if resume and not resume.deleted_at else {}
+        prepared_questions = profile.get("interview_questions") or []
+        greeting = f"Hi {user.full_name}, welcome. Thanks for joining today. "
+        if prepared_questions:
+            opening = greeting + prepared_questions[0]
+            category, difficulty = "Background", interview.difficulty
+        elif "interview_questions" in profile:
+            skills = profile.get("skills") or []
+            prompt = f"Could you describe a project where you used {skills[0]}?" if skills else "Could you walk me through a project from your resume that shows how you work?"
+            opening = greeting + prompt
+            category, difficulty = "Background", interview.difficulty
+        else:
+            if db.scalar(select(Credit.balance_minutes).where(Credit.user_id == user.id)) == 0:
+                return no_credits
+            try:
+                generated, result = await get_structured_llm_service().generate_question(interviewer_context(interview, user, db, "This is the opening. Greet the candidate and make them comfortable, then ask the first question."))
+                opening, category, difficulty = generated.question, generated.category, generated.difficulty
+            except (ValueError, LLMProviderError):
+                opening = greeting + "Could you walk me through a project from your resume that shows how you work?"
+                category, difficulty = "Background", interview.difficulty
+        question = InterviewQuestion(interview_id=interview.id, question_number=1, question_text=opening, category=category, difficulty=difficulty)
+
+    # Start and charge in the same transaction. Lock the row only after obtaining the opening question.
+    claimed = db.execute(
+        update(Interview)
+        .where(Interview.id == interview.id, Interview.status == interview.status, Interview.started_at == interview.started_at)
+        .values(status=InterviewStatus.IN_PROGRESS, started_at=datetime.now(timezone.utc))
+    )
+    if not claimed.rowcount:
+        db.refresh(interview)
+        if interview.status == InterviewStatus.IN_PROGRESS:
+            return interview
+        raise HTTPException(status_code=409, detail="Interview cannot be started")
     try:
         debit_interviews(db, user.id, 1, str(interview.id))
     except HTTPException as exc:
         if exc.status_code == status.HTTP_402_PAYMENT_REQUIRED:
-            return JSONResponse(status_code=402, content={"detail": "no_credits", "message": "You've used all your interviews. Buy more to continue."})
+            db.rollback()
+            return no_credits
         raise
-    interview.started_at = interview.started_at or datetime.now(timezone.utc)
-    if not db.scalar(select(InterviewQuestion).where(InterviewQuestion.interview_id == interview.id)):
-        try:
-            generated, result = await get_structured_llm_service().generate_question(interviewer_context(interview, user, db, "This is the opening. Greet the candidate and make them comfortable, then ask the first question."))
-        except (ValueError, LLMProviderError) as exc:
-            raise HTTPException(status_code=502, detail="Question generation is temporarily unavailable") from exc
-        question = InterviewQuestion(interview_id=interview.id, question_number=1, question_text=generated.question, category=generated.category, difficulty=generated.difficulty)
+    if question is not None:
         db.add(question)
-    db.commit()
-    if 'result' in locals():
+    if result is not None:
         record_ai_usage(db, user_id=user.id, interview_id=interview.id, request_type="question_generation", result=result)
+    else:
+        db.commit()
     db.refresh(interview)
     return interview
 

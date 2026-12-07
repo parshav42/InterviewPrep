@@ -27,8 +27,9 @@ class CandidateProfile(BaseModel):
     experience: list[str] = Field(default_factory=list)
     certifications: list[str] = Field(default_factory=list)
     achievements: list[str] = Field(default_factory=list)
+    interview_questions: list[str] = Field(default_factory=list)
 
-    _normalize_lists = field_validator("education", "skills", "programming_languages", "frameworks", "projects", "internships", "experience", "certifications", "achievements", mode="before")(normalize_list)
+    _normalize_lists = field_validator("education", "skills", "programming_languages", "frameworks", "projects", "internships", "experience", "certifications", "achievements", "interview_questions", mode="before")(normalize_list)
 
 
 class JobAnalysis(BaseModel):

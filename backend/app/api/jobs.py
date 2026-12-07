@@ -24,15 +24,20 @@ async def create_job(payload: JobCreate, user: Annotated[User, Depends(current_u
         raise HTTPException(status_code=422, detail="Job title is required")
     payload.title = title
     payload.job_description = payload.job_description or ""
-    try:
-        analysis, result = await get_structured_llm_service().analyze_job_description(payload.title, payload.job_description)
-    except (ValueError, LLMProviderError) as exc:
-        raise HTTPException(status_code=502, detail="Job description analysis is temporarily unavailable") from exc
-    job = Job(user_id=user.id, parsed_analysis_json=analysis.model_dump(), **payload.model_dump())
+    parsed_analysis = {}
+    result = None
+    if payload.job_description.strip():
+        try:
+            analysis, result = await get_structured_llm_service().analyze_job_description(payload.title, payload.job_description)
+            parsed_analysis = analysis.model_dump()
+        except (ValueError, LLMProviderError) as exc:
+            raise HTTPException(status_code=502, detail="Job description analysis is temporarily unavailable") from exc
+    job = Job(user_id=user.id, parsed_analysis_json=parsed_analysis, **payload.model_dump())
     db.add(job)
     db.commit()
     db.refresh(job)
-    record_ai_usage(db, user_id=user.id, interview_id=None, request_type="job_analysis", result=result)
+    if result is not None:
+        record_ai_usage(db, user_id=user.id, interview_id=None, request_type="job_analysis", result=result)
     return job
 
 

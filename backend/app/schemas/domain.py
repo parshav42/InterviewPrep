@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from app.db.models.domain import InterviewStatus
 
@@ -17,6 +17,14 @@ class ResumeResponse(BaseModel):
     parsed: dict = Field(default_factory=dict)
     warning: str | None = None
     uploaded_at: datetime
+
+    @field_serializer("parsed_profile_json", "parsed")
+    def public_profile(self, profile: dict) -> dict:
+        return {key: value for key, value in profile.items() if key != "interview_questions"}
+
+
+class ResumeDetail(ResumeResponse):
+    extracted_text: str
 
 
 class JobCreate(BaseModel):

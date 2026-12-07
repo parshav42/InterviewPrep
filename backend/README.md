@@ -15,6 +15,8 @@ python3 -m venv .venv
 
 OpenAPI is available at `http://127.0.0.1:8002/docs`. Run tests with `.venv/bin/pytest -q`.
 
+For scanned resumes, install Tesseract and its English language data (`tesseract-ocr` and `tesseract-ocr-eng` on Debian/Ubuntu). Set `TESSDATA_PREFIX` to the folder containing `eng.traineddata` if the backend cannot find it. The Docker image includes English OCR data.
+
 Serve the frontend locally from the repository root with `python3 -m http.server 5500`; it uses `http://127.0.0.1:8002/api` by default.
 
 ## Docker

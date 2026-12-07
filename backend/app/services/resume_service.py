@@ -1,17 +1,53 @@
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
+from zipfile import BadZipFile
 
 import fitz
 from docx import Document
+from docx.opc.exceptions import OpcError
+from lxml.etree import XMLSyntaxError
+
+
+pdf_lock = Lock()
+
+
+def extract_pdf_text(content: bytes) -> str:
+    # PyMuPDF requires serial access when called from the request thread pool.
+    with pdf_lock, fitz.open(stream=content, filetype="pdf") as document:
+        if document.needs_pass:
+            raise ValueError("This PDF is password-protected. Upload an unlocked copy.")
+        pages = []
+        for page in document:
+            text = page.get_text(sort=True).strip()
+            has_text = any(character.isalnum() for character in text)
+            images = page.get_image_info()
+            if has_text:
+                should_ocr = any(fitz.Rect(image["bbox"]).get_area() >= page.rect.get_area() / 10 for image in images)
+            else:
+                should_ocr = bool(images or page.get_drawings())
+            if should_ocr:
+                # Bound the rendered pixel dimensions of unusually large pages.
+                dpi = min(200, int(3000 * 72 / max(page.rect.width, page.rect.height, 1)))
+                try:
+                    text_page = page.get_textpage_ocr(flags=fitz.TEXTFLAGS_TEXT, dpi=max(dpi, 1), full=not has_text)
+                    text = page.get_text(textpage=text_page, sort=True).strip() or text
+                except (RuntimeError, ValueError) as exc:
+                    raise ValueError("Could not extract text from a scanned part of this PDF. Try a clear scan or a text-based copy.") from exc
+            if text:
+                pages.append(text)
+        return "\n\n".join(pages)
 
 
 def extract_resume_text(content: bytes, filename: str) -> str:
     suffix = Path(filename).suffix.lower()
     if suffix == ".pdf":
-        document = fitz.open(stream=content, filetype="pdf")
-        return "\n".join(page.get_text() for page in document).strip()
+        return extract_pdf_text(content)
     if suffix == ".docx":
-        document = Document(BytesIO(content))
+        try:
+            document = Document(BytesIO(content))
+        except (BadZipFile, KeyError, OpcError, XMLSyntaxError) as exc:
+            raise ValueError("Could not read this DOCX. Upload a fresh copy of the file.") from exc
         return "\n".join(paragraph.text for paragraph in document.paragraphs).strip()
     raise ValueError("Unsupported resume format")
 
@@ -31,8 +67,9 @@ def parse_profile(text: str) -> dict:
             name = line
             break
     skills = []
+    normalized_text = " ".join(lines).lower()
     for keyword in ["python", "sql", "javascript", "aws", "docker", "fastapi", "react", "postgres", "ml", "machine learning", "data", "api"]:
-        if keyword in " ".join(lines).lower() and keyword not in skills:
+        if keyword in normalized_text:
             skills.append(keyword)
     experience_years = 0
     for line in lines:

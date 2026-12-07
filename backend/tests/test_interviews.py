@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -8,6 +7,8 @@ from fastapi import HTTPException
 
 from app.db.database import SessionLocal
 from app.db.models.domain import AIUsage, Credit, CreditTransaction, Interview, InterviewStatus
+from app.services.storage_service import PrivateStorage
+from tests.test_resumes import pdf_bytes
 
 
 def auth_headers(client, email):
@@ -18,7 +19,7 @@ def auth_headers(client, email):
 def test_interview_ownership_and_flow(client):
     owner = auth_headers(client, "owner@example.com")
     other = auth_headers(client, "other@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     job = client.post("/api/jobs", headers=owner, json={"title": "ML Engineer", "job_description": "Build models"}).json()
     assert client.get(f"/api/jobs/{job['id']}", headers=other).status_code == 404
     interview = client.post("/api/interviews", headers=owner, json={"job_id": job["id"], "resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
@@ -37,7 +38,7 @@ def test_interview_ownership_and_flow(client):
 
 def test_end_interview_succeeds_first_time(client):
     owner = auth_headers(client, "end-success@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     assert client.post(f"/api/interviews/{interview['id']}/start", headers=owner).status_code == 200
 
@@ -51,7 +52,7 @@ def test_end_interview_succeeds_first_time(client):
 
 def test_end_interview_twice_returns_200(client):
     owner = auth_headers(client, "end-twice@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     assert client.post(f"/api/interviews/{interview['id']}/start", headers=owner).status_code == 200
 
@@ -72,7 +73,7 @@ def test_end_interview_unknown_id_returns_404(client):
 
 def test_end_interview_null_started_at_no_crash(client):
     owner = auth_headers(client, "end-null-started@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     with SessionLocal() as db:
         row = db.get(Interview, UUID(interview["id"]))
@@ -88,7 +89,7 @@ def test_end_interview_null_started_at_no_crash(client):
 def test_end_interview_other_user_returns_404(client):
     owner = auth_headers(client, "end-owner@example.com")
     other = auth_headers(client, "end-other@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
 
     response = client.post(f"/api/interviews/{interview['id']}/end", headers=other)
@@ -114,7 +115,7 @@ def test_admin_user_detail_includes_profile_resume_and_media(client):
         db.commit()
 
     owner = auth_headers(client, "detail-user@example.com")
-    valid_pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"
+    valid_pdf = pdf_bytes()
     resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", valid_pdf, "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     user_id = UUID(client.get("/api/user/profile", headers=owner).json()["id"])
@@ -148,14 +149,12 @@ def test_admin_user_download_all_bundle_includes_resume_and_media(client):
         db.commit()
 
     owner = auth_headers(client, "bundle-user@example.com")
-    valid_pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"
+    valid_pdf = pdf_bytes()
     resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", valid_pdf, "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     user_id = UUID(client.get("/api/user/profile", headers=owner).json()["id"])
     interview_id = UUID(interview["id"])
-    storage_dir = Path(".private_uploads/uploads/demo")
-    storage_dir.mkdir(parents=True, exist_ok=True)
-    (storage_dir / "capture.jpg").write_bytes(b"fake-jpg-data")
+    PrivateStorage().put("uploads/demo/capture.jpg", b"fake-jpg-data")
     with SessionLocal() as db:
         db.add(InterviewMedia(user_id=user_id, interview_id=interview_id, media_type="photo", storage_key="uploads/demo/capture.jpg", original_filename="capture.jpg", file_size=1024, content_type="image/jpeg", metadata_json={"camera": "front", "resolution": "1280x720"}))
         db.commit()
@@ -178,7 +177,7 @@ def test_question_cap_completes_interview_and_persists_final_feedback(client, mo
     settings = get_settings()
     monkeypatch.setattr(settings, "max_interview_questions", 3)
     owner = auth_headers(client, "cap@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     interview_id = interview["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=owner).status_code == 200
@@ -200,7 +199,7 @@ def test_interview_asks_multiple_questions(client, monkeypatch):
 
     monkeypatch.setattr(get_settings(), "max_interview_questions", 3)
     owner = auth_headers(client, "multiple-questions@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post(f"/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     interview_id = interview["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=owner).status_code == 200
@@ -210,7 +209,7 @@ def test_interview_asks_multiple_questions(client, monkeypatch):
         question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
         question_numbers.append(question["question_number"])
         if answer_number == 0:
-            assert question["question_text"].startswith("Hi Candidate, welcome")
+            assert question["question_text"].startswith("Hi multiple-questions, welcome")
         if answer_number == 1:
             assert question["question_text"].startswith("Thanks for sharing that")
         response = client.post(f"/api/interviews/{interview_id}/answer", headers=owner, json={"question_id": question["id"], "answer_text": f"A detailed answer with evidence {answer_number + 1}"})
@@ -232,18 +231,15 @@ def test_llm_followup_failure_uses_deterministic_question_fallback(client, monke
 
     service = get_llm_service()
     original_generate = service.provider.generate
-    calls = {"questions": 0}
 
     async def fail_followup(messages, **kwargs):
-        if "Generate one personalized" in messages[0]["content"]:
-            calls["questions"] += 1
-            if calls["questions"] == 2:
-                raise LLMProviderError("provider unavailable", error_type="provider_unavailable")
+        if "Generate one personalized" in messages[0]["content"] and "Current question number: 2" in messages[1]["content"]:
+            raise LLMProviderError("provider unavailable", error_type="provider_unavailable")
         return await original_generate(messages, **kwargs)
 
     monkeypatch.setattr(service.provider, "generate", fail_followup)
     owner = auth_headers(client, "fallback@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     interview_id = interview["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=owner).status_code == 200
@@ -257,7 +253,7 @@ def test_llm_followup_failure_uses_deterministic_question_fallback(client, monke
 def test_start_interview_without_credits_returns_no_credits_payload(client):
     owner = auth_headers(client, "no-credits@example.com")
     user_id = UUID(client.get("/api/user/profile", headers=owner).json()["id"])
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
 
     with SessionLocal() as db:
@@ -338,7 +334,7 @@ def test_answer_quality_signal_classification():
 
 def test_weak_answers_and_skip_commands_move_forward(client):
     owner = auth_headers(client, "weak-answers@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     interview_id = interview["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=owner).status_code == 200
@@ -356,7 +352,7 @@ def test_weak_answers_and_skip_commands_move_forward(client):
 
 def test_remove_user_data_deletes_resources(client):
     owner = auth_headers(client, "cleanup@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     job = client.post("/api/jobs", headers=owner, json={"title": "ML Engineer", "job_description": "Build models"}).json()
     interview = client.post("/api/interviews", headers=owner, json={"job_id": job["id"], "resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     question = client.post(f"/api/interviews/{interview['id']}/start", headers=owner)
@@ -382,7 +378,7 @@ def test_remove_user_data_deletes_resources(client):
 
 def test_history_returns_real_score_and_duration(client):
     owner = auth_headers(client, "history@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     with SessionLocal() as db:
         from app.db.models.domain import Interview
@@ -403,7 +399,7 @@ def test_history_returns_real_score_and_duration(client):
 
 def test_interview_prompt_includes_last_answer_quality(client, monkeypatch):
     owner = auth_headers(client, "prompt@example.com")
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF", "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     start = client.post(f"/api/interviews/{interview['id']}/start", headers=owner)
     assert start.status_code == 200
