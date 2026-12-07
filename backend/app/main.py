@@ -89,7 +89,12 @@ def admin_html_page() -> FileResponse:
 @app.get("/health/llm", tags=["system"])
 async def llm_health() -> dict[str, str | bool]:
     healthy = await get_llm_service().health()
-    configured = settings.llm_provider == "mock" or (settings.llm_provider == "huggingface" and bool(settings.hf_token)) or (settings.llm_provider == "qwen_remote" and bool(settings.llm_base_url))
+    configured = {
+        "mock": True,
+        "ollama": bool(settings.ollama_base_url.strip() and settings.ollama_model.strip()),
+        "huggingface": bool(settings.hf_token),
+        "qwen_remote": bool(settings.llm_base_url),
+    }.get(settings.llm_provider, False)
     return {"status": "ok" if healthy else "unavailable", "configured": configured, "reachable": healthy}
 
 

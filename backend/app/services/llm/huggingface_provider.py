@@ -24,6 +24,7 @@ class HuggingFaceProvider:
     async def generate(self, messages: list[dict[str, str]], **kwargs: Any) -> LLMResult:
         if not self.settings.hf_token:
             raise LLMProviderError("Hugging Face token is not configured", error_type="not_configured")
+        kwargs.pop("response_schema", None)
         payload = {"model": self.settings.hf_model, "messages": messages, "temperature": self.settings.llm_temperature, "max_tokens": self.settings.llm_max_tokens, **kwargs}
         started = time.perf_counter()
         owns_client = self._client is None

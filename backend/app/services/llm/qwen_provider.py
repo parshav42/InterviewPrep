@@ -34,6 +34,7 @@ class QwenProvider:
         return headers
 
     async def generate(self, messages: list[dict[str, str]], **kwargs: Any) -> LLMResult:
+        kwargs.pop("response_schema", None)
         payload = {"model": self.settings.llm_model, "messages": messages, "temperature": self.settings.llm_temperature, "max_tokens": self.settings.llm_max_tokens, **kwargs}
         started = time.perf_counter()
         owns_client = self._client is None

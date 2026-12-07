@@ -1,9 +1,22 @@
 const DEFAULT_MESSAGES = [
-  '🔥 Heyy',
-  '👋 Heyyy, come back!',
-  '💬 Don\'t leave us hanging',
-  '✨ Your interview awaits',
+  'Hey {name} 👋',
+  'Still there, {name}?',
+  'Your interview is waiting, {name} ✨',
+  'Come back when you are ready, {name}!',
 ];
+
+function firstName(name) {
+  if (typeof name !== 'string') return '';
+  const value = name.trim().split(/\s+/)[0];
+  return value || '';
+}
+
+function personalize(message, nameResolver) {
+  const name = firstName(typeof nameResolver === 'function' ? nameResolver() : nameResolver);
+  return message
+    .replaceAll('{name}', name || 'there')
+    .replace(/\bHey\b there\b/i, 'Hey there');
+}
 
 function getFaviconLink() {
   if (typeof document === 'undefined') return null;
@@ -31,6 +44,7 @@ export function useTabTitleAnimation({
   intervalMs = 1500,
   messages = DEFAULT_MESSAGES,
   reducedMotionMessage = 'Come back 👋',
+  nameResolver,
 } = {}) {
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return { start() {}, stop() {}, cleanup() {} };
@@ -75,7 +89,7 @@ export function useTabTitleAnimation({
         timerId = null;
       }
       isActive = true;
-      document.title = reducedMotionMessage;
+      document.title = personalize(reducedMotionMessage, nameResolver);
       applyFavicon(buildNotifyFavicon());
       return;
     }
@@ -84,7 +98,7 @@ export function useTabTitleAnimation({
       clearInterval(timerId);
     }
 
-    const frames = [originalTitle, ...messages, originalTitle];
+    const frames = [originalTitle, ...messages.map((message) => personalize(message, nameResolver)), originalTitle];
     isActive = true;
     frameIndex = 0;
 

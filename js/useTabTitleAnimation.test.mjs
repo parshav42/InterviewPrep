@@ -39,3 +39,36 @@ test('useTabTitleAnimation restores the original title and clears the interval o
     globalThis.window = originalWindow;
   }
 });
+
+test('useTabTitleAnimation uses the first name in animated titles', async () => {
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+  let intervalCallback;
+
+  globalThis.document = makeDocument();
+  globalThis.window = {
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: (callback) => {
+      intervalCallback = callback;
+      return 1;
+    },
+    clearInterval: () => {},
+  };
+
+  try {
+    const { useTabTitleAnimation } = await import('./useTabTitleAnimation.mjs');
+    const animation = useTabTitleAnimation({
+      nameResolver: () => 'Parshav Sharma',
+    });
+
+    animation.start();
+    intervalCallback();
+    assert.equal(globalThis.document.title, 'Hey Parshav 👋');
+    animation.stop();
+  } finally {
+    globalThis.document = originalDocument;
+    globalThis.window = originalWindow;
+  }
+});

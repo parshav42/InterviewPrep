@@ -4,10 +4,10 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.services.llm.base import LLMProvider, LLMResult
-from app.services.llm.mock_provider import MockLLMProvider
-from app.services.llm.qwen_provider import QwenProvider
-from app.services.llm.qwen_provider import LLMProviderError
 from app.services.llm.huggingface_provider import HuggingFaceProvider
+from app.services.llm.mock_provider import MockLLMProvider
+from app.services.llm.ollama_provider import OllamaProvider
+from app.services.llm.qwen_provider import LLMProviderError, QwenProvider
 
 
 class LLMService:
@@ -33,6 +33,8 @@ def get_llm_service() -> LLMService:
     settings = get_settings()
     if settings.llm_provider == "mock":
         return LLMService(MockLLMProvider())
+    if settings.llm_provider == "ollama":
+        return LLMService(OllamaProvider(settings))
     if settings.llm_provider == "huggingface":
         return LLMService(HuggingFaceProvider(settings))
     if settings.llm_provider == "qwen_remote":

@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     storage_secret_key: str | None = None
     storage_local_root: str = ".private_uploads"
     llm_api_key: str | None = None
-    llm_provider: str = "huggingface"
+    llm_provider: str = "ollama"
     llm_base_url: str | None = None
     llm_model: str = "Qwen/Qwen3-8B"
     llm_timeout_seconds: float = 120.0
@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.7
     llm_input_cost_per_1m: float = 0.0
     llm_output_cost_per_1m: float = 0.0
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen3:1.7b"
+    ollama_num_ctx: int = 4096
     hf_token: str | None = None
     hf_base_url: str = "https://router.huggingface.co"
     hf_model: str = "Qwen/Qwen3-4B-Instruct-2507:fastest"
