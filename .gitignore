@@ -21,6 +21,8 @@ test-results/
 
 # local generated artifacts
 coverage/
+dist/
+.vercel/
 .vite/
 venv/
 .venv/

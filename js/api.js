@@ -1,5 +1,7 @@
+import { interviewApiBase } from './runtime-config.mjs';
+
 export const API_BASE_URL = (() => {
-  const configured = window.INTERVIEW_API_BASE;
+  const configured = window.INTERVIEW_API_BASE || interviewApiBase;
   if (typeof configured === 'string' && configured.trim()) return configured.trim().replace(/\/+$/, '');
   const { hostname: host, port } = window.location;
   const isLocal = host === '127.0.0.1' || host === 'localhost';

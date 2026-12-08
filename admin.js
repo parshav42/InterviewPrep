@@ -1,4 +1,4 @@
-import { API_BASE_URL } from './js/api.js?v=workspace-4';
+import { API_BASE_URL } from './js/api.js?v=workspace-5';
 
 const TOKEN_KEY = 'interviewai_access_token';
 const REFRESH_INTERVAL_MS = 15000;
