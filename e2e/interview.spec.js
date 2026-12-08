@@ -104,10 +104,19 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await page.locator('#manual-answer-submit').click();
   await expect(page.locator('.question-count')).toHaveText('Question 7');
   const creditsBefore = await request.get('/api/user/credits', { headers });
+  await page.route('**/api/voice/settings', route => route.fulfill({ json: { use_server_synthesis: true } }));
+  const resumedAudio = page.waitForResponse(response => response.url().endsWith('/api/voice/synthesize'));
   await page.reload();
   await page.getByRole('button', { name: 'History', exact: true }).click();
   await page.getByRole('button', { name: 'Resume interview' }).click();
   await expect(page.locator('.question-count')).toHaveText('Question 7');
+  const speech = await resumedAudio;
+  expect(speech.ok()).toBeTruthy();
+  expect(speech.request().postDataJSON()).toMatchObject({
+    text: await page.locator('.interviewer-card h1').innerText(),
+    question_id: expect.any(String),
+  });
+  expect(await page.evaluate(() => window.__ttsCalls || 0)).toBe(0);
   expect(await (await request.get('/api/user/credits', { headers })).json()).toEqual(await creditsBefore.json());
   await page.getByRole('button', { name: 'End interview' }).click();
   await page.getByRole('button', { name: 'End interview' }).last().click();

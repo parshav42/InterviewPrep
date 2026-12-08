@@ -1,4 +1,4 @@
-import { voiceApi } from './api.js?v=workspace-6';
+import { voiceApi } from './api.js?v=workspace-7';
 
 const SPEECH_TAIL_DELAY_MS = 500;
 const SPEECH_START_TIMEOUT_MS = 2500;
@@ -15,7 +15,7 @@ export class BrowserTextToSpeechProvider {
     return !this.preferServer || typeof window.Audio === 'function';
   }
 
-  async serverSpeak(text, playbackId, { onStart, onEnd, onError }) {
+  async serverSpeak(text, playbackId, { onStart, onEnd, onError, questionId, interviewId }) {
     let audio;
     const isCurrent = () => this.playbackId === playbackId;
     const onFailure = error => {
@@ -30,7 +30,7 @@ export class BrowserTextToSpeechProvider {
           if (isCurrent()) this.request.abort();
         }, 20000);
         try {
-          const blob = await voiceApi.synthesize(text, this.request.signal);
+          const blob = await voiceApi.synthesize(text, { questionId, interviewId, signal: this.request.signal });
           if (!isCurrent()) return;
           this.cachedSpeech = { text, blob };
         } finally {

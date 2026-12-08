@@ -1,4 +1,15 @@
-from app.services.voice_service import DeterministicTextToSpeechProvider
+import json
+from uuid import UUID
+
+import httpx
+from pydantic import SecretStr
+
+from app.api import voice
+from app.core.config import get_settings
+from app.db.database import SessionLocal
+from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
+from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
+from app.services.voice_service import DeterministicTextToSpeechProvider, ElevenLabsTextToSpeechProvider
 
 
 def test_server_text_to_speech_returns_wav():
@@ -7,3 +18,83 @@ def test_server_text_to_speech_returns_wav():
     assert audio.startswith(b"RIFF")
     assert b"WAVEfmt " in audio[:64]
     assert len(audio) > 44
+
+
+def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monkeypatch):
+    settings = get_settings().model_copy(update={
+        "elevenlabs_api_key": SecretStr("test-voice-key"),
+        "elevenlabs_voice_id": "voice-test-id",
+    })
+    requests = []
+    upstream_status = 200
+
+    def elevenlabs(request):
+        requests.append(request)
+        return httpx.Response(upstream_status, headers={"content-type": "audio/mpeg"}, content=b"mock MP3")
+
+    def register(email):
+        response = client.post("/api/auth/register", json={
+            "email": email, "password": "correct horse battery", "full_name": "Voice Candidate",
+        })
+        assert response.status_code == 201
+        account = response.json()
+        return UUID(account["user"]["id"]), {"Authorization": f"Bearer {account['access_token']}"}
+
+    _, other = register("other-voice@example.com")
+    user_id, owner = register("owner-voice@example.com")
+    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": False}
+    monkeypatch.setattr(voice, "get_settings", lambda: settings)
+    monkeypatch.setattr(voice, "ElevenLabsTextToSpeechProvider", lambda settings: ElevenLabsTextToSpeechProvider(
+        settings, transport=httpx.MockTransport(elevenlabs),
+    ))
+    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": True}
+    assert client.get("/api/voice/settings").status_code == 401
+
+    text = "Describe a project you led."
+    with SessionLocal() as db:
+        interview = Interview(
+            user_id=user_id, interview_type="Behavioral", difficulty="Beginner",
+            duration_target_minutes=15, status=InterviewStatus.IN_PROGRESS,
+        )
+        db.add(interview)
+        db.flush()
+        question = InterviewQuestion(
+            interview_id=interview.id, question_number=1, question_text=text,
+            category="Behavioral", difficulty="Beginner",
+        )
+        db.add(question)
+        db.commit()
+        question_id = str(question.id)
+        interview_id = interview.id
+
+    payload = {"text": text, "question_id": question_id}
+    response = client.post("/api/voice/synthesize", headers=owner, json=payload)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.content == b"mock MP3"
+    request = requests[0]
+    assert request.method == "POST"
+    assert str(request.url) == "https://api.elevenlabs.io/v1/text-to-speech/voice-test-id?output_format=mp3_44100_128"
+    assert request.headers["xi-api-key"] == "test-voice-key"
+    assert json.loads(request.content) == {"text": text, "model_id": "eleven_flash_v2_5"}
+
+    for headers, body in [(other, payload), (owner, {**payload, "text": "Unrelated text"}), (owner, {"text": text})]:
+        assert client.post("/api/voice/synthesize", headers=headers, json=body).content.startswith(b"RIFF")
+    assert len(requests) == 1
+
+    upstream_status = 429
+    fallback = client.post("/api/voice/synthesize", headers=owner, json=payload)
+    assert fallback.status_code == 200
+    assert fallback.headers["content-type"] == "audio/wav"
+    assert fallback.content.startswith(b"RIFF")
+    assert len(requests) == 2
+
+    upstream_status = 200
+    with SessionLocal() as db:
+        db.get(Interview, interview_id).status = InterviewStatus.COMPLETED
+        db.commit()
+    closing = client.post("/api/voice/synthesize", headers=owner, json={
+        "text": INTERVIEW_CLOSING_TEXT, "interview_id": str(interview_id),
+    })
+    assert closing.headers["content-type"] == "audio/mpeg"
+    assert json.loads(requests[-1].content)["text"] == INTERVIEW_CLOSING_TEXT

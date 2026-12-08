@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     speech_api_key: str | None = None
     vosk_model_dir: Path = VOICE_DATA_ROOT / VOICE_MODEL_NAME
     tts_api_key: str | None = None
+    elevenlabs_api_key: SecretStr | None = None
+    elevenlabs_voice_id: str = ""
+    elevenlabs_model_id: str = "eleven_flash_v2_5"
     audio_retention_days: int = 7
     max_interview_questions: int = 10
     razorpay_key_id: str = ""

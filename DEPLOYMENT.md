@@ -44,7 +44,11 @@ Never commit real values.
 
 ### Voice path
 
-The production interview flow prefers browser speech services. The backend Docker image includes eSpeak NG for question playback and FFmpeg plus an English Vosk model for recorded answers. The model is downloaded and checksum-verified during the build. The authenticated fallbacks use the same API URL as the interview and require no speech-provider keys. Rebuild the backend image when deploying the fallback. If the frontend and API are hosted separately, deploy the updated frontend as well.
+By default the interview prefers browser speech services. The backend Docker image includes eSpeak NG for question playback and FFmpeg plus an English Vosk model for recorded answers. The model is downloaded and checksum-verified during the build.
+
+To use ElevenLabs for the interviewer, add `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` to the Render or Railway backend service environment and redeploy. For local development, put them in `backend/.env`. Keep the key on the backend. The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. Choose a voice your ElevenLabs account can use and copy its ID. The backend sends the spoken question text to ElevenLabs and uses eSpeak NG if the request fails. Candidate microphone audio follows the existing transcription path. [ElevenLabs voices](https://elevenlabs.io/app/voice-library) · [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
+
+If Vercel hosts the frontend separately, deploy the updated frontend as well.
 
 ## Commands
 

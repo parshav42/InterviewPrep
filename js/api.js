@@ -61,8 +61,10 @@ export async function api(path, options = {}) {
 }
 
 export const voiceApi = {
-  async synthesize(text, signal) {
-    const response = await apiResponse('/api/voice/synthesize', { method: 'POST', body: JSON.stringify({ text }), signal });
+  settings: signal => api('/api/voice/settings', { signal }),
+  async synthesize(text, { questionId, interviewId, signal }) {
+    const body = JSON.stringify({ text, question_id: questionId, interview_id: interviewId });
+    const response = await apiResponse('/api/voice/synthesize', { method: 'POST', body, signal });
     if (!response.headers.get('Content-Type')?.startsWith('audio/')) throw new Error('The server did not return question audio.');
     return response.blob();
   },

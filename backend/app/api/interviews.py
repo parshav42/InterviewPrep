@@ -23,7 +23,7 @@ from app.services.usage_service import record_ai_usage
 from app.middleware.llm_rate_limit import check_llm_rate_limit
 from app.core.config import get_settings
 from app.services.credit_service import debit_interviews
-from app.services.interview_questions import OPENING_QUESTION_COUNT, ready_question
+from app.services.interview_questions import INTERVIEW_CLOSING_TEXT, OPENING_QUESTION_COUNT, ready_question
 
 router = APIRouter(prefix="/api/interviews", tags=["interviews"])
 logger = logging.getLogger(__name__)
@@ -472,7 +472,7 @@ def answer_response(
     if interview.status == InterviewStatus.COMPLETED:
         response.is_complete = True
         response.feedback_url = f"/api/interviews/{interview.id}/feedback"
-        response.closing_text = "That wraps up our interview. Thank you for your time. You'll see your feedback shortly."
+        response.closing_text = INTERVIEW_CLOSING_TEXT
     return response
 
 

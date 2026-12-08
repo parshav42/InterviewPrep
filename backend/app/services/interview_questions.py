@@ -2,6 +2,7 @@ from app.services.llm.interview_prompts import interview_format
 
 
 OPENING_QUESTION_COUNT = 5
+INTERVIEW_CLOSING_TEXT = "That wraps up our interview. Thank you for your time. You'll see your feedback shortly."
 
 TECHNICAL_QUESTIONS = (
     "Could you explain a technical decision you made on a project relevant to {role}?",

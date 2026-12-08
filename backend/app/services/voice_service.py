@@ -1,3 +1,4 @@
+import asyncio
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -5,8 +6,11 @@ import shutil
 import subprocess
 import tempfile
 from threading import BoundedSemaphore
+from urllib.parse import quote
 
-from app.core.config import get_settings
+import httpx
+
+from app.core.config import Settings, get_settings
 
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
@@ -90,3 +94,31 @@ class DeterministicTextToSpeechProvider:
                 timeout=15,
             )
             return output.read_bytes()
+
+
+class ElevenLabsTextToSpeechProvider:
+    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.api_key = settings.elevenlabs_api_key
+        self.voice_id = settings.elevenlabs_voice_id.strip()
+        self.model_id = settings.elevenlabs_model_id
+        self.transport = transport
+
+    @property
+    def available(self) -> bool:
+        return bool(self.api_key and self.voice_id)
+
+    async def generate_speech(self, text: str) -> bytes:
+        if not self.api_key or not self.voice_id:
+            raise RuntimeError("ElevenLabs voice is not configured")
+        async with asyncio.timeout(8), httpx.AsyncClient(timeout=8, transport=self.transport) as client:
+            response = await client.post(
+                f"https://api.elevenlabs.io/v1/text-to-speech/{quote(self.voice_id, safe='')}",
+                params={"output_format": "mp3_44100_128"},
+                headers={"xi-api-key": self.api_key.get_secret_value(), "Accept": "audio/mpeg"},
+                json={"text": text, "model_id": self.model_id},
+            )
+            response.raise_for_status()
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+        if content_type not in {"audio/mpeg", "audio/mp3"} or not response.content:
+            raise RuntimeError("ElevenLabs returned no MP3 audio")
+        return response.content

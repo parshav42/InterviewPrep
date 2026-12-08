@@ -1,6 +1,6 @@
-import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-6';
+import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-7';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-6';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-7';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -779,6 +779,7 @@ function speakCurrentQuestion() {
   }
   setRealtimeState('AI_THINKING', 'Preparing question audio…');
   state.textToSpeech.speak(state.remoteQuestion, {
+    questionId: state.currentQuestionId,
     onStart: () => setRealtimeState('AI_SPEAKING', 'AI is speaking...'),
     onEnd: () => beginListening(),
     onError: error => {
@@ -840,7 +841,7 @@ async function submitVoiceAnswer() {
       state.isSubmitting = false;
       state.interviewState = 'INTERVIEW_COMPLETE';
       if (state.feedback.closing_text && state.speaker && state.textToSpeech?.available) {
-        state.textToSpeech.speak(state.feedback.closing_text, { onEnd: showInterviewResults, onError: showInterviewResults });
+        state.textToSpeech.speak(state.feedback.closing_text, { interviewId: id, onEnd: showInterviewResults, onError: showInterviewResults });
       } else showInterviewResults();
       return;
     }
@@ -894,8 +895,14 @@ async function initializeRealtimeInterview() {
   }
   const id = state.interviewId;
   const cameraRequest = toggleCamera();
-  await requestPracticeMicrophone();
-  if (state.view === 'interview' && state.interviewId === id) speakCurrentQuestion();
+  const [voiceSettings] = await Promise.all([
+    voiceApi.settings(AbortSignal.timeout?.(2000)).catch(() => null),
+    requestPracticeMicrophone(),
+  ]);
+  if (state.view === 'interview' && state.interviewId === id) {
+    if (voiceSettings?.use_server_synthesis) state.textToSpeech.preferServer = true;
+    speakCurrentQuestion();
+  }
   await cameraRequest;
 }
 
