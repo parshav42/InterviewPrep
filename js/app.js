@@ -77,8 +77,9 @@ function creditsMarkup() {
     ${icon('spark')}<span>${count == null ? 'Credits' : `${count} ${count === 1 ? 'credit' : 'credits'}`}</span>
   </button>`;
 }
-function brand(interactive = false) {
-  const wordmark = '<span class="brand-symbol" aria-hidden="true"></span><span>Interview<span class="brand-accent">AI</span></span>';
+function brand(interactive = false, dark = false) {
+  const file = dark ? 'logo-dark.svg' : 'logo.svg';
+  const wordmark = `<img class="brand-wordmark" src="/css/artwork/${file}" width="286" height="64" alt="${interactive ? '' : 'InterviewAI'}">`;
   return interactive ? `<button type="button" class="brand" data-view="dashboard" aria-label="InterviewAI home">${wordmark}</button>` : `<span class="brand">${wordmark}</span>`;
 }
 const navigation = [
@@ -465,7 +466,7 @@ function auth() {
   const registering = state.authMode === 'register';
   shell(`<main class="auth-layout">
     <section class="auth-visual">
-      ${brand()}
+      ${brand(false, true)}
       <div class="auth-story">
         <h2>Practice for the role you want.</h2>
         <p>Interview questions shaped by your resume, with feedback you can use in your next practice session.</p>

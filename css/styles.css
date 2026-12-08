@@ -27,6 +27,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px
 .topbar { height: 72px; padding: 0 34px; display: flex; align-items: center; gap: 44px; background: rgba(255,255,255,.94); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20; backdrop-filter: blur(16px); }
 .brand { display: inline-flex; align-items: center; color: var(--ink); text-decoration: none; white-space: nowrap; }
 .brand-text { margin-left: 0; color: #111827; font-size: 18px; font-weight: 600; }
+.admin-wordmark { display: block; width: min(154px, 100%); height: auto; margin-bottom: 16px; }
 .nav-links { display: flex; align-items: center; gap: 8px; flex: 1; }
 .nav-link { border: 0; background: transparent; color: var(--ink-soft); padding: 9px 13px; border-radius: 9px; transition: var(--ease); }
 .nav-link:hover, .nav-link.active { background: var(--sky); color: var(--blue); }

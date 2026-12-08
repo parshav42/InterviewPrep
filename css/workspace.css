@@ -67,17 +67,10 @@ small { font-size: 12px; }
 }
 .sidebar-brand { padding: 0 9px 36px; }
 .brand {
-  display: inline-flex; align-items: center; gap: 10px; padding: 0; border: 0;
-  background: transparent; color: inherit; white-space: nowrap;
-  font: 800 21px/1 var(--heading); letter-spacing: -.062em;
+  display: inline-flex; align-items: center; min-width: 0; max-width: 100%;
+  width: 154px; padding: 0; border: 0; background: transparent;
 }
-.brand-symbol {
-  width: 35px; height: 35px; border-radius: 11px;
-  background: var(--brand-mark, radial-gradient(ellipse at 68% 34%, #c6b1ff 0 7%, transparent 8%),
-    radial-gradient(ellipse at 43% 52%, transparent 29%, #ffffff 30% 35%, transparent 36%),
-    linear-gradient(145deg, #8b66f3, #5330bb)) center / contain no-repeat;
-}
-.brand-accent { color: var(--primary); }
+.brand-wordmark { display: block; width: 100%; height: auto; }
 .navigation { display: grid; gap: 6px; }
 .nav-link {
   display: flex; align-items: center; gap: 12px; position: relative; min-height: 46px;
@@ -268,8 +261,7 @@ textarea { resize: vertical; }
 
 .auth-layout { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1.07fr) minmax(0, 1fr); }
 .auth-visual { display: flex; flex-direction: column; gap: 10vh; padding: clamp(24px, 5vw, 77px); min-height: 680px; }
-.auth-visual .brand { align-self: flex-start; position: relative; z-index: 1; }
-.auth-visual .brand-accent { color: #d9c5ff; }
+.auth-visual .brand { align-self: flex-start; position: relative; z-index: 1; width: clamp(144px, 13vw, 180px); }
 .auth-story { max-width: 485px; position: relative; z-index: 1; }
 .auth-story h2 { max-width: 13ch; text-wrap: balance; font-size: clamp(37px, 5.3vw, 75px); line-height: 1.02; letter-spacing: -.066em; }
 .auth-story p { max-width: 35ch; margin-top: 14px; color: #e3d6f7; font-size: clamp(14px, 1.4vw, 17px); }
@@ -410,9 +402,8 @@ dialog::backdrop { background: #160d29aa; backdrop-filter: blur(4px); }
   .nav-link svg { width: 17px; height: 17px; }
   .nav-link[aria-current="page"]::after { display: none; }
   .topbar { min-height: 58px; padding: 9px 15px; }
-  .topbar-brand { display: block; }
-  .brand { font-size: 18px; gap: 7px; }
-  .brand-symbol { width: 29px; height: 29px; border-radius: 9px; }
+  .topbar-brand { display: flex; min-width: 0; }
+  .topbar .brand, .live-topbar .brand { width: clamp(114px, 36vw, 145px); }
   .page { padding: 22px 14px 25px; }
   .page-heading, .overview-heading { margin-bottom: 17px; align-items: flex-start; }
   .hero-content { width: min(83%, 425px); }
@@ -448,7 +439,6 @@ dialog::backdrop { background: #160d29aa; backdrop-filter: blur(4px); }
   .history-panel .view-result { flex-basis: auto; }
   .panel-heading .btn { padding-inline: 4px; }
   .danger-zone { align-items: flex-start; flex-direction: column; }
-  .live-topbar > .brand .brand-symbol { display: none; }
   .live-session { font-size: 12px; }
   .results-hero { gap: 11px; }
   .score-ring { width: 78px; height: 78px; }
