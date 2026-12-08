@@ -7,7 +7,7 @@ InterviewAI helps you prepare for job interviews with practice sessions tailored
     <td align="center">
       <strong>Try InterviewAI</strong><br />
       Practice an interview, get feedback, and build confidence.<br /><br />
-      <a href="https://interviewai-backend-0hni.onrender.com/" target="_blank" rel="noopener noreferrer"><strong>Open the live website</strong></a>
+      <a href="https://interviewai-backend-0hni.onrender.com/" target="_blank" rel="noopener noreferrer"><strong>https://interviewai-backend-0hni.onrender.com/</strong></a>
     </td>
   </tr>
 </table>
