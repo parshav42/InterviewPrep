@@ -426,6 +426,8 @@ def test_answer_quality_signal_classification():
 
     assert classify_answer("I don't know") == "give_up"
     assert classify_answer("next question") == "skip"
+    assert classify_answer("Can we move on to the next question?") == "skip"
+    assert classify_answer("I pass requests to workers and test each failure mode.") == "normal"
     assert classify_answer("") == "empty"
     assert classify_answer_quality("I don't know") == "vague"
     assert classify_answer_quality("I would explain the design and share the measurable outcome.") == "strong"

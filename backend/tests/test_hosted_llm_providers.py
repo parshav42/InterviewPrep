@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -36,12 +37,16 @@ from tests.test_resumes import pdf_bytes
 )
 def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provider_type, key_setting, model, endpoint, request_options):
     provider_name = provider_type.provider_name
+    live_calls = []
+    spoken_answer = "I passed events into a queue and measured its latency before the release."
+    live_question = "You mentioned a queue. Write a function that counts how many times each event ID appears in a list."
     settings = get_settings()
     for name, value in {
         "llm_provider": provider_name,
         key_setting: SecretStr("test-inference-key"),
         "playbook_rag_enabled": False,
         "interview_web_search_enabled": False,
+        "interview_followup_timeout_seconds": 0.15,
     }.items():
         monkeypatch.setattr(settings, name, value)
 
@@ -54,16 +59,28 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
         assert str(request.url) == f"{endpoint}/chat/completions"
         payload = json.loads(request.content)
         assert payload["model"] == model
+        is_followup = "Continue the interview by asking one question aloud" in payload["messages"][0]["content"]
         for name, value in request_options.items():
-            assert payload[name] == value
+            assert payload[name] == (384 if is_followup and name == "max_completion_tokens" else value)
         if provider_name == "groq":
             assert "max_tokens" not in payload
         assert payload["response_format"] == {"type": "json_object"}
         assert "response_schema" not in payload
-        result = await MockLLMProvider().generate(payload["messages"])
+        if is_followup:
+            context = payload["messages"][1]["content"]
+            assert "Role: Backend Engineer" in context
+            assert "Selected difficulty: Intermediate" in payload["messages"][0]["content"]
+            live_calls.append(context)
+            if len(live_calls) > 1:
+                await asyncio.sleep(2)
+                pytest.fail("The interview should fall back before Groq times out upstream")
+            assert f"Latest answer: {spoken_answer}" in context
+            content = json.dumps({"question": live_question, "category": "Coding", "difficulty": "Intermediate"})
+        else:
+            content = (await MockLLMProvider().generate(payload["messages"])).text
         return httpx.Response(200, json={
             "model": model,
-            "choices": [{"message": {"content": result.text}}],
+            "choices": [{"message": {"content": content}}],
             "usage": {"prompt_tokens": 100, "completion_tokens": 50},
         })
 
@@ -88,18 +105,38 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
         interview = f"/api/interviews/{draft.json()['id']}"
         assert client.post(f"{interview}/start", headers=headers).status_code == 200
         first = client.get(f"{interview}/questions/current", headers=headers).json()
+        if provider_name == "groq":
+            for number in range(1, 5):
+                assert first["question_number"] == number
+                saved = client.post(f"{interview}/answer", headers=headers, json={"question_id": first["id"], "skipped": True})
+                assert saved.status_code == 200
+                first = saved.json()["next_question"]
+            assert first["question_number"] == 5 and not live_calls
         answer = client.post(f"{interview}/answer", headers=headers, json={
             "question_id": first["id"],
-            "answer_text": "I designed a Python service and measured its latency to guide release decisions.",
+            "answer_text": spoken_answer,
         })
         assert answer.status_code == 200
+        if provider_name == "groq":
+            sixth = answer.json()["next_question"]
+            assert sixth["question_text"] == live_question and sixth["answer_mode"] == "code"
+            assert client.get(f"{interview}/questions/current", headers=headers).json() == sixth
+            replay = client.post(f"{interview}/answer", headers=headers, json={"question_id": first["id"], "answer_text": spoken_answer})
+            assert replay.json()["next_question"] == sixth and len(live_calls) == 1
+            timed_out = client.post(f"{interview}/answer", headers=headers, json={"question_id": sixth["id"], "answer_text": "return dict(counts)"})
+            assert timed_out.status_code == 200 and len(live_calls) == 2
+            assert timed_out.json()["next_question"]["question_text"] == "How would you find the cause of slow database transactions?"
+            assert client.get(f"{interview}/questions/current", headers=headers).json() == timed_out.json()["next_question"]
         assert client.post(f"{interview}/end", headers=headers).status_code == 200
         assert client.get(interview, headers=headers).json()["final_feedback_json"]["summary"]
         with SessionLocal() as db:
             usages = db.scalars(select(AIUsage)).all()
-        assert {item.request_type for item in usages} == {
+        expected_requests = {
             "resume_analysis", "job_analysis", "question_generation", "answer_evaluation", "final_feedback",
         }
+        if provider_name == "groq":
+            expected_requests.add("live_followup")
+        assert {item.request_type for item in usages} == expected_requests
         assert {(item.provider, item.model, item.input_tokens, item.output_tokens) for item in usages} == {
             (provider_name, model, 100, 50),
         }

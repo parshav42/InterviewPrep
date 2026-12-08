@@ -15,7 +15,8 @@ from app.db.database import SessionLocal, get_db
 from app.db.models.domain import Answer, Feedback, Interview, InterviewQuestion, InterviewStatus, Job, Resume
 from app.db.models.user import User
 from app.schemas.domain import AnswerCreate, AnswerResponse, FeedbackResponse, InterviewCreate, InterviewResponse, QuestionResponse
-from app.schemas.ai import FinalFeedback
+from app.schemas.ai import FinalFeedback, QuestionOutput
+from app.services.llm.base import LLMResult
 from app.services.llm.factory import get_structured_llm_service
 from app.services.llm.interview_prompts import interview_format, question_category
 from app.services.llm.qwen_provider import LLMProviderError
@@ -61,9 +62,12 @@ def classify_answer(text: str) -> str:
     normalized = cleaned.lower()
     if not cleaned:
         return "empty"
-    skip_tokens = ("next question", "next", "skip", "move on", "pass", "can we move on")
+    skip_commands = (
+        "next", "next question", "skip", "skip this question", "pass", "move on",
+        "can we move on", "can we move on to the next question",
+    )
     give_up_tokens = ("i don't know", "i do not know", "dont know", "don't know", "no idea", "not sure", "idk", "don't remember", "do not remember")
-    if any(token in normalized for token in skip_tokens):
+    if normalized_text(normalized).removesuffix(" please").removeprefix("please ") in skip_commands:
         return "skip"
     if len(cleaned.split()) < 5 and any(token in normalized for token in give_up_tokens):
         return "give_up"
@@ -476,6 +480,57 @@ def answer_response(
     return response
 
 
+def replay_answer(interview: Interview, answer: Answer, db: Session, background_tasks: BackgroundTasks) -> AnswerResponse:
+    feedback = db.scalar(select(Feedback).where(Feedback.answer_id == answer.id))
+    next_question = unanswered_question(interview.id, db) if interview.status == InterviewStatus.IN_PROGRESS else None
+    db.commit()
+    if not feedback and not answer.skipped:
+        background_tasks.add_task(grade_interview, interview.id)
+    return answer_response(interview, answer, feedback, next_question)
+
+
+def question_at(db: Session, interview_id: UUID, number: int) -> InterviewQuestion | None:
+    return db.scalar(select(InterviewQuestion).where(
+        InterviewQuestion.interview_id == interview_id, InterviewQuestion.question_number == number,
+    ))
+
+
+async def live_followup(
+    db: Session, interview: Interview, user: User, current: InterviewQuestion, answer: str,
+) -> tuple[QuestionOutput, LLMResult] | None:
+    try:
+        check_llm_rate_limit(user, db)
+    except HTTPException:
+        return None
+    next_number = current.question_number + 1
+    planned = question_at(db, interview.id, next_number) or ready_interview_question(interview, user, db, next_number)
+    asked = list(db.scalars(select(InterviewQuestion.question_text).where(
+        InterviewQuestion.interview_id == interview.id, InterviewQuestion.question_number <= current.question_number,
+    ).order_by(InterviewQuestion.question_number)))
+    job = db.get(Job, interview.job_id) if interview.job_id else None
+    context = (
+        f"Role: {job.title if job else user.target_role or 'the target role'}\n"
+        f"Latest question: {current.question_text[:600]}\n"
+        f"Latest answer: {answer[:1600]}\n"
+        f"Prepared next question ({planned.category}): {planned.question_text[:600]}\n"
+        f"Already asked: {' | '.join(text[:200] for text in asked[-8:])}"
+    )
+    interview_type, difficulty = interview.interview_type, interview.difficulty
+    # Release the interview lock during inference. The caller checks the turn again before saving.
+    db.commit()
+    try:
+        async with asyncio.timeout(get_settings().interview_followup_timeout_seconds):
+            draft, result = await get_structured_llm_service().generate_live_followup(
+                context, interview_type=interview_type, difficulty=difficulty,
+            )
+    except (TimeoutError, ValueError, LLMProviderError) as error:
+        logger.info("Using a prepared interview question after live follow-up failed (%s)", type(error).__name__)
+        return None
+    if any(_jaccard_similarity(draft.question, text) > 0.8 for text in asked):
+        return None
+    return draft, result
+
+
 @router.post("/{interview_id}/answer", response_model=AnswerResponse)
 async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> AnswerResponse:
     if not lock_interview(db, interview_id, user_id=user.id):
@@ -486,12 +541,7 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
         raise HTTPException(status_code=409, detail="Interview question is not active")
     existing = db.scalar(select(Answer).where(Answer.question_id == question.id, Answer.user_id == user.id))
     if existing:
-        feedback = db.scalar(select(Feedback).where(Feedback.answer_id == existing.id))
-        next_question = unanswered_question(interview.id, db) if interview.status == InterviewStatus.IN_PROGRESS else None
-        db.commit()
-        if not feedback and not existing.skipped:
-            background_tasks.add_task(grade_interview, interview.id)
-        return answer_response(interview, existing, feedback, next_question)
+        return replay_answer(interview, existing, db, background_tasks)
     active = unanswered_question(interview.id, db)
     if interview.status != InterviewStatus.IN_PROGRESS or not active or active.id != question.id:
         raise HTTPException(status_code=409, detail="Interview question is not active")
@@ -509,24 +559,44 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
         raise HTTPException(status_code=422, detail="Please provide a substantive answer before continuing.")
 
     quality = "skipped" if skipped else "normal" if is_code else classify_answer_quality(answer_text)
+    question_id, user_id = question.id, user.id
+    next_number = question.question_number + 1
+    settings = get_settings()
+    followup = None
+    if not skipped and settings.llm_provider == "groq" and OPENING_QUESTION_COUNT < next_number <= settings.max_interview_questions:
+        followup = await live_followup(db, interview, user, question, answer_text)
+        if not lock_interview(db, interview_id, user_id=user_id):
+            raise HTTPException(status_code=404, detail="Interview not found")
+        db.refresh(interview)
+        existing = db.scalar(select(Answer).where(Answer.question_id == question_id, Answer.user_id == user_id))
+        if existing:
+            return replay_answer(interview, existing, db, background_tasks)
+        active = unanswered_question(interview_id, db)
+        if interview.status != InterviewStatus.IN_PROGRESS or not active or active.id != question_id:
+            raise HTTPException(status_code=409, detail="Interview question is not active")
+
     answer = Answer(
-        question_id=question.id, user_id=user.id, answer_text=answer_text or "Skipped by candidate.",
+        question_id=question_id, user_id=user_id, answer_text=answer_text or "Skipped by candidate.",
         response_duration_seconds=payload.response_duration_seconds, quality_signal=quality, skipped=skipped,
     )
     db.add(answer)
-    next_number = question.question_number + 1
     next_question = None
-    if next_number <= get_settings().max_interview_questions:
-        next_question = db.scalar(
-            select(InterviewQuestion).where(InterviewQuestion.interview_id == interview.id, InterviewQuestion.question_number == next_number),
-        )
+    if next_number <= settings.max_interview_questions:
+        next_question = question_at(db, interview_id, next_number)
         if next_question is None:
             next_question = ready_interview_question(interview, user, db, next_number)
             db.add(next_question)
     else:
         mark_complete(interview)
 
-    db.commit()
+    if followup:
+        draft, result = followup
+        if (draft.category == "Coding") == (next_question.category == "Coding"):
+            next_question.question_text = draft.question
+            next_question.category = draft.category
+        record_ai_usage(db, user_id=user_id, interview_id=interview_id, request_type="live_followup", result=result)
+    else:
+        db.commit()
     if interview.status == InterviewStatus.COMPLETED:
         cancel_question_preparation(interview.id)
     if not skipped or interview.status == InterviewStatus.COMPLETED:

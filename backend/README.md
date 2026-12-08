@@ -50,7 +50,7 @@ When the interviewer needs more information about a public technology or role-sp
 
 Public search is enabled by default. Set `INTERVIEW_WEB_SEARCH_ENABLED=false` to use local context only, or set `BRAVE_SEARCH_API_KEY` to add Brave's broader web results. The search endpoints are read-only and the application reuses recent results to keep follow-ups responsive.
 
-The first five questions are ready when the interview starts. The configured chat model prepares the personalized round in the background and grades each answer after it is saved. If the candidate reaches a question before the batch fills that slot, the API serves a ready question for the selected format. The results page waits for grading and the final review.
+The first five questions are ready when the interview starts. The configured chat model prepares the personalized round in the background and grades each answer after it is saved. With Groq, starting at question six, the interviewer tries one short follow-up based on the previous answer. `INTERVIEW_FOLLOWUP_TIMEOUT_SECONDS` defaults to 1.7 seconds. If the request times out or the response is unusable, the app asks the prepared question or uses its built-in question bank. The results page waits for grading and the final review.
 
 ## Docker
 

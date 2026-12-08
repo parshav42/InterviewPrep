@@ -101,6 +101,7 @@ class ElevenLabsTextToSpeechProvider:
         self.api_key = settings.elevenlabs_api_key
         self.voice_id = settings.elevenlabs_voice_id.strip()
         self.model_id = settings.elevenlabs_model_id
+        self.timeout = settings.elevenlabs_timeout_seconds
         self.transport = transport
 
     @property
@@ -110,7 +111,7 @@ class ElevenLabsTextToSpeechProvider:
     async def generate_speech(self, text: str) -> bytes:
         if not self.api_key or not self.voice_id:
             raise RuntimeError("ElevenLabs voice is not configured")
-        async with asyncio.timeout(8), httpx.AsyncClient(timeout=8, transport=self.transport) as client:
+        async with asyncio.timeout(self.timeout), httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
             response = await client.post(
                 f"https://api.elevenlabs.io/v1/text-to-speech/{quote(self.voice_id, safe='')}",
                 params={"output_format": "mp3_44100_128"},

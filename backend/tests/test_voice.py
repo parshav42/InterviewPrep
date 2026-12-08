@@ -1,3 +1,4 @@
+import asyncio
 import json
 from uuid import UUID
 
@@ -25,12 +26,16 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     settings = get_settings().model_copy(update={
         "elevenlabs_api_key": SecretStr("test-voice-key"),
         "elevenlabs_voice_id": "voice-test-id",
+        "elevenlabs_timeout_seconds": 0.1,
     })
     requests = []
     upstream_status = 200
+    slow = False
 
-    def elevenlabs(request):
+    async def elevenlabs(request):
         requests.append(request)
+        if slow:
+            await asyncio.sleep(2)
         return httpx.Response(upstream_status, headers={"content-type": "audio/mpeg"}, content=b"mock MP3")
 
     def register(email):
@@ -94,6 +99,11 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     assert len(requests) == 2
 
     upstream_status = 200
+    slow = True
+    timed_out = client.post("/api/voice/synthesize", headers=owner, json=payload)
+    assert timed_out.status_code == 200 and timed_out.headers["content-type"] == "audio/wav"
+    assert len(requests) == 3
+    slow = False
     welcome = client.get("/api/voice/settings?period=afternoon", headers=owner).json()["welcome_text"]
     introduction = client.post("/api/voice/synthesize", headers=owner, json={**payload, "text": f"{welcome} {text}"})
     assert introduction.headers["content-type"] == "audio/mpeg"

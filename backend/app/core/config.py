@@ -90,8 +90,10 @@ class Settings(BaseSettings):
     elevenlabs_api_key: SecretStr | None = None
     elevenlabs_voice_id: str = ""
     elevenlabs_model_id: str = "eleven_flash_v2_5"
+    elevenlabs_timeout_seconds: float = Field(default=3, ge=0.1, le=15)
     audio_retention_days: int = 7
     max_interview_questions: int = 10
+    interview_followup_timeout_seconds: float = Field(default=1.7, ge=0.1, le=5)
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""

@@ -4,7 +4,8 @@ import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeec
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
-const ANSWER_SILENCE_TIMEOUT_MS = 3000;
+const ANSWER_SILENCE_TIMEOUT_MS = 1800;
+const INTERIM_ANSWER_SILENCE_TIMEOUT_MS = 2300;
 const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const MIN_ANSWER_LENGTH = 10;
 const INTERVIEWER_NAME = 'Satish Khoche';
@@ -613,7 +614,7 @@ function updateRealtimeTranscript() {
   const transcript = document.querySelector('#live-transcript-text');
   if (transcript) transcript.textContent = spokenAnswer() || (state.interviewState === 'PROCESSING_ANSWER'
     ? 'Processing your answer…'
-    : 'Speak when you’re ready. Pause for about three seconds to finish.');
+    : 'Speak when you’re ready. Pause for about two seconds to finish.');
 }
 
 function clearSilenceTimer() { if (state.silenceTimer) { clearTimeout(state.silenceTimer); state.silenceTimer = null; } }
@@ -704,11 +705,13 @@ async function handleSilenceSkip() {
 function scheduleAnswerSubmission() {
   clearSilenceTimer();
   const hasAnswer = Boolean(spokenAnswer());
+  const pause = state.interimTranscript ? INTERIM_ANSWER_SILENCE_TIMEOUT_MS : ANSWER_SILENCE_TIMEOUT_MS;
   state.silenceTimer = setTimeout(() => {
+    state.silenceTimer = null;
     if (!['LISTENING', 'USER_SPEAKING'].includes(state.interviewState)) return;
     if (hasAnswer) submitVoiceAnswer();
     else updateRealtimeStatus('Take your time. I’m listening.');
-  }, hasAnswer ? ANSWER_SILENCE_TIMEOUT_MS : VOICE_SILENCE_TIMEOUT_MS);
+  }, hasAnswer ? pause : VOICE_SILENCE_TIMEOUT_MS);
 }
 
 function beginListening() {
@@ -767,7 +770,9 @@ function beginListening() {
       scheduleAnswerSubmission();
     },
     onEnd: () => {
-      if (spokenAnswer()) scheduleAnswerSubmission();
+      if (spokenAnswer()) {
+        if (!state.silenceTimer) scheduleAnswerSubmission();
+      }
       else beginRecordedAnswer();
     },
     onError: beginRecordedAnswer,
@@ -945,7 +950,7 @@ async function submitVoiceAnswer() {
   state.microphoneStatus = 'PROCESSING';
   state.transcript = answerText;
   state.interimTranscript = '';
-  setRealtimeState('PROCESSING_ANSWER', 'Saving your answer…');
+  setRealtimeState('PROCESSING_ANSWER', 'Preparing the next question…');
   updateRealtimeTranscript();
   try {
     const payload = { question_id: state.currentQuestionId, answer_text: answerText, response_duration_seconds: answerDurationSeconds() };

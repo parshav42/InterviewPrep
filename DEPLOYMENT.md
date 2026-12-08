@@ -91,7 +91,7 @@ Production must reject the development JWT secret and wildcard CORS. HSTS is emi
 
 ## Manual voice check
 
-Start an interview in Chrome and then in Brave. Allow the microphone and verify the welcome and question play. If the browser asks for a playback gesture, select **Repeat question**. Speak an answer and pause for about three seconds. Confirm the answer submits automatically, the next question plays, and final feedback renders. Repeat with microphone permission denied and confirm you can type an answer. [Voice verification checklist](docs/MANUAL_VOICE_TEST.md)
+Start an interview in Chrome and then in Brave. Allow the microphone and verify the welcome and question play. If the browser asks for a playback gesture, select **Repeat question**. Speak an answer and pause for about two seconds. Confirm the answer submits automatically, the next question plays, and final feedback renders. Repeat with microphone permission denied and confirm you can type an answer. [Voice verification checklist](docs/MANUAL_VOICE_TEST.md)
 
 ## Rollback
 
