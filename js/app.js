@@ -1,5 +1,5 @@
 import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-9';
-import { useTabTitleAnimation } from './useTabTitleAnimation.mjs';
+import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
 import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-9';
 
 const app = document.querySelector('#app');

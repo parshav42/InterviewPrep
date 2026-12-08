@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const makeDocument = () => {
-  const iconLink = { rel: 'icon', href: '/favicon.ico' };
+  const iconLink = { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' };
   return {
     title: 'InterviewAI | Practice with purpose',
     hidden: false,
@@ -40,7 +40,7 @@ test('useTabTitleAnimation restores the original title and clears the interval o
   }
 });
 
-test('useTabTitleAnimation uses the first name in animated titles', async () => {
+test('animated titles use the first name and keep the InterviewAI icon', async () => {
   const originalDocument = globalThis.document;
   const originalWindow = globalThis.window;
   let intervalCallback;
@@ -66,7 +66,9 @@ test('useTabTitleAnimation uses the first name in animated titles', async () => 
     animation.start();
     intervalCallback();
     assert.equal(globalThis.document.title, 'Hey Parshav 👋');
+    assert.equal(globalThis.document.querySelector('link[rel*="icon"]').href, '/favicon.svg');
     animation.stop();
+    assert.equal(globalThis.document.querySelector('link[rel*="icon"]').href, '/favicon.svg');
   } finally {
     globalThis.document = originalDocument;
     globalThis.window = originalWindow;

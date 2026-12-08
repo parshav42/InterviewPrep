@@ -18,28 +18,6 @@ function personalize(message, nameResolver) {
     .replace(/\bHey\b there\b/i, 'Hey there');
 }
 
-function getFaviconLink() {
-  if (typeof document === 'undefined') return null;
-  const existing = document.querySelector('link[rel*="icon"]');
-  if (existing) return existing;
-  const link = document.createElement('link');
-  link.rel = 'icon';
-  link.type = 'image/svg+xml';
-  document.head.appendChild(link);
-  return link;
-}
-
-function buildNotifyFavicon() {
-  const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-      <rect width="64" height="64" rx="14" fill="#0f172a"/>
-      <circle cx="48" cy="16" r="10" fill="#ef4444"/>
-      <path d="M18 20v22l18-11-18-11Z" fill="#f8fafc"/>
-    </svg>
-  `;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
 export function useTabTitleAnimation({
   intervalMs = 1500,
   messages = DEFAULT_MESSAGES,
@@ -51,7 +29,6 @@ export function useTabTitleAnimation({
   }
 
   const originalTitle = document.title || 'InterviewAI';
-  const originalFaviconUrl = getFaviconLink()?.href || '/favicon.ico';
   const mediaQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
   let timerId = null;
@@ -63,21 +40,12 @@ export function useTabTitleAnimation({
     reducedMotion = Boolean(mediaQuery?.matches);
   };
 
-  const applyFavicon = (url) => {
-    const link = getFaviconLink();
-    if (!link) return;
-    link.rel = 'icon';
-    link.type = 'image/svg+xml';
-    link.href = url;
-  };
-
   const restoreOriginalState = () => {
     if (timerId) {
       clearInterval(timerId);
       timerId = null;
     }
     document.title = originalTitle;
-    applyFavicon(originalFaviconUrl);
     isActive = false;
     frameIndex = 0;
   };
@@ -90,7 +58,6 @@ export function useTabTitleAnimation({
       }
       isActive = true;
       document.title = personalize(reducedMotionMessage, nameResolver);
-      applyFavicon(buildNotifyFavicon());
       return;
     }
 
@@ -106,7 +73,6 @@ export function useTabTitleAnimation({
       if (!isActive) return;
       const nextTitle = frames[frameIndex % frames.length];
       document.title = nextTitle;
-      applyFavicon(buildNotifyFavicon());
       frameIndex += 1;
     };
 
