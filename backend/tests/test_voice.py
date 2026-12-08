@@ -48,6 +48,9 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
         settings, transport=httpx.MockTransport(elevenlabs),
     ))
     assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": True}
+    for period in ("morning", "afternoon", "evening"):
+        settings_response = client.get("/api/voice/settings", headers=owner, params={"period": period})
+        assert settings_response.json()["welcome_text"].startswith(f"Good {period}!")
     assert client.get("/api/voice/settings").status_code == 401
 
     text = "Describe a project you led."
@@ -59,7 +62,7 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
         db.add(interview)
         db.flush()
         question = InterviewQuestion(
-            interview_id=interview.id, question_number=1, question_text=text,
+            interview_id=interview.id, question_number=1, question_text=f"Hi Voice, welcome. {text}",
             category="Behavioral", difficulty="Beginner",
         )
         db.add(question)
@@ -90,6 +93,11 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     assert len(requests) == 2
 
     upstream_status = 200
+    welcome = client.get("/api/voice/settings?period=afternoon", headers=owner).json()["welcome_text"]
+    introduction = client.post("/api/voice/synthesize", headers=owner, json={**payload, "text": f"{welcome} {text}"})
+    assert introduction.headers["content-type"] == "audio/mpeg"
+    assert json.loads(requests[-1].content)["text"] == f"{welcome} {text}"
+
     with SessionLocal() as db:
         db.get(Interview, interview_id).status = InterviewStatus.COMPLETED
         db.commit()

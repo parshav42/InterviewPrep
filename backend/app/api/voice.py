@@ -1,6 +1,7 @@
 import logging
+import re
 import subprocess
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
@@ -28,6 +29,14 @@ from app.services.voice_service import (
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
 logger = logging.getLogger(__name__)
+WelcomePeriod = Literal["morning", "afternoon", "evening"]
+WELCOME_MESSAGES = {
+    period: (
+        f"Good {period}! I'm Alex. Take a breath and answer in your own words. "
+        "When you're finished speaking, pause for a few seconds and I'll move on automatically."
+    )
+    for period in ("morning", "afternoon", "evening")
+}
 
 
 class SynthesisRequest(BaseModel):
@@ -37,8 +46,13 @@ class SynthesisRequest(BaseModel):
 
 
 @router.get("/settings")
-def voice_settings(user: Annotated[User, Depends(current_user)]) -> dict[str, bool]:
-    return {"use_server_synthesis": ElevenLabsTextToSpeechProvider(get_settings()).available}
+def voice_settings(
+    user: Annotated[User, Depends(current_user)], period: WelcomePeriod | None = None,
+) -> dict[str, bool | str]:
+    response: dict[str, bool | str] = {"use_server_synthesis": ElevenLabsTextToSpeechProvider(get_settings()).available}
+    if period:
+        response["welcome_text"] = WELCOME_MESSAGES[period]
+    return response
 
 
 def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> str | None:
@@ -52,7 +66,12 @@ def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> 
                 Interview.status == InterviewStatus.IN_PROGRESS,
             )
         )
-        return question if question == request.text else None
+        if not question:
+            return None
+        clean_question = re.sub(r"^Hi [^,\r\n]+, welcome\. ", "", question, count=1)
+        allowed_phrases = {question, clean_question}
+        allowed_phrases.update(f"{welcome} {clean_question}" for welcome in WELCOME_MESSAGES.values())
+        return request.text if request.text in allowed_phrases else None
     if request.interview_id and request.text == INTERVIEW_CLOSING_TEXT:
         completed = db.scalar(
             select(Interview.id).where(

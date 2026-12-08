@@ -61,7 +61,7 @@ export async function api(path, options = {}) {
 }
 
 export const voiceApi = {
-  settings: signal => api('/api/voice/settings', { signal }),
+  settings: (period, signal) => api(`/api/voice/settings?period=${period}`, { signal }),
   async synthesize(text, { questionId, interviewId, signal }) {
     const body = JSON.stringify({ text, question_id: questionId, interview_id: interviewId });
     const response = await apiResponse('/api/voice/synthesize', { method: 'POST', body, signal });

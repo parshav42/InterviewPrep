@@ -65,6 +65,9 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await page.locator('#prepare-interview').click();
   await expect(page.locator('#user-video')).toBeVisible();
   await expect(page.locator('.question-count')).toHaveText('Question 1');
+  await expect(page.locator('#interview-welcome')).toContainText(/^Good (morning|afternoon|evening)!/);
+  await expect(page.locator('#interview-welcome')).toContainText('move on automatically');
+  await expect(page.getByRole('button', { name: 'Submit answer', exact: true })).toBeHidden();
   expect(await page.locator('.interviewer-card h1').innerText()).toMatch(/project|experience|role/i);
   await expect.poll(() => page.evaluate(() => window.__ttsCalls || 0)).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => window.__recognitionStarted)).toBe(true);
@@ -89,14 +92,16 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   for (let index = 0; index < answers.length; index += 1) {
     await expect(page.locator('#stage-status')).toContainText('Listening');
     const answerResponse = page.waitForResponse(response => response.url().includes('/answer') && response.request().method() === 'POST', { timeout: 10000 });
-    await page.evaluate(answer => {
-      window.__recognition.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: answer } }] });
-    }, answers[index]);
-    if (index > 0) await page.locator('#send-voice').click();
-    expect((await answerResponse).ok()).toBeTruthy();
+    await page.evaluate(({ answer, isFinal }) => {
+      window.__recognition.onresult?.({ resultIndex: 0, results: [{ isFinal, 0: { transcript: answer } }] });
+    }, { answer: answers[index], isFinal: index !== 1 });
+    const response = await answerResponse;
+    expect(response.ok()).toBeTruthy();
+    expect(response.request().postDataJSON().answer_text).toBe(answers[index]);
     await expect(page.locator('.question-count')).toHaveText(`Question ${index + 2}`);
   }
   await expect(page.getByLabel('Write your code')).toBeVisible();
+  await expect(page.locator('#interview-welcome')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__ttsTexts.length)).toBe(6);
   const spokenQuestions = await page.evaluate(() => window.__ttsTexts);
   expect(new Set(spokenQuestions).size).toBe(spokenQuestions.length);
@@ -104,7 +109,10 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await page.locator('#manual-answer-submit').click();
   await expect(page.locator('.question-count')).toHaveText('Question 7');
   const creditsBefore = await request.get('/api/user/credits', { headers });
-  await page.route('**/api/voice/settings', route => route.fulfill({ json: { use_server_synthesis: true } }));
+  await page.route(/\/api\/voice\/settings\?period=/, async route => {
+    const settings = await route.fetch();
+    await route.fulfill({ json: { ...await settings.json(), use_server_synthesis: true } });
+  });
   const resumedAudio = page.waitForResponse(response => response.url().endsWith('/api/voice/synthesize'));
   await page.reload();
   await page.getByRole('button', { name: 'History', exact: true }).click();
@@ -113,7 +121,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   const speech = await resumedAudio;
   expect(speech.ok()).toBeTruthy();
   expect(speech.request().postDataJSON()).toMatchObject({
-    text: await page.locator('.interviewer-card h1').innerText(),
+    text: expect.stringContaining(await page.locator('.interviewer-card h1').innerText()),
     question_id: expect.any(String),
   });
   expect(await page.evaluate(() => window.__ttsCalls || 0)).toBe(0);
@@ -133,6 +141,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
 });
 
 test('question playback and microphone recording recover from browser speech failures', async ({ page, request }) => {
+  await page.clock.install({ time: new Date() });
   const registration = await request.post('/api/auth/register', {
     data: { email: `e2e-audio-${Date.now()}@example.com`, password, full_name: 'Voice Candidate' },
   });
@@ -157,6 +166,10 @@ test('question playback and microphone recording recover from browser speech fai
     window.SpeechRecognition = class {
       start() { setTimeout(() => this.onerror?.({ error: 'network' }), 0); }
       stop() {}
+    };
+    window.__speakingIntoMic = false;
+    AnalyserNode.prototype.getFloatTimeDomainData = samples => {
+      samples.fill(window.__speakingIntoMic ? 0.06 : 0);
     };
     const play = HTMLMediaElement.prototype.play;
     let blocked = false;
@@ -193,18 +206,23 @@ test('question playback and microphone recording recover from browser speech fai
   await expect(page.getByText('Select Repeat question to enable playback.')).toBeVisible();
   await page.getByRole('button', { name: 'Repeat question' }).click();
   await expect(page.locator('#stage-status')).toHaveText('AI is speaking...');
-  await expect(page.locator('#stage-status')).toContainText('Speak, then select Submit answer');
+  await expect(page.locator('#stage-status')).toContainText('submit automatically');
   await expect(page.getByLabel('Type your response')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Submit answer', exact: true })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Microphone' })).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('#send-voice').click();
-  await expect(page.locator('#stage-status')).toContainText('Recording ready');
+  await page.clock.fastForward(61000);
+  expect(audioUploads).toHaveLength(0);
+  await expect(page.locator('.question-count')).toHaveText('Question 1');
+  await page.evaluate(() => { window.__speakingIntoMic = true; });
+  await expect(page.locator('#stage-status')).toContainText('Listening to your answer');
+  const answered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
+  await page.evaluate(() => { window.__speakingIntoMic = false; });
+  const response = await answered;
+  expect(response.ok(), await response.text()).toBeTruthy();
+  expect(response.request().postDataJSON().answer_text).toBe(answer);
+  expect(audioUploads).toHaveLength(2);
   expect(audioUploads[0].includes('Content-Type: audio/webm')).toBeTruthy();
   expect(audioUploads[0].length).toBeGreaterThan(500);
-  const answered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
-  await page.locator('#send-voice').click();
-  const response = await answered;
-  expect(response.ok()).toBeTruthy();
-  expect(response.request().postDataJSON().answer_text).toBe(answer);
   expect(audioUploads[1].length).toBe(audioUploads[0].length);
   await expect(page.locator('.question-count')).toHaveText('Question 2');
 });

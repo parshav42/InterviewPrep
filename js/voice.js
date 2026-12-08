@@ -1,8 +1,10 @@
-import { voiceApi } from './api.js?v=workspace-7';
+import { voiceApi } from './api.js?v=workspace-8';
 
 const SPEECH_TAIL_DELAY_MS = 500;
 const SPEECH_START_TIMEOUT_MS = 2500;
 const MAX_RECORDING_MS = 120000;
+const SPEECH_SAMPLE_MS = 50;
+const MIN_SPEECH_FRAMES = 4;
 
 export class BrowserTextToSpeechProvider {
   constructor() {
@@ -114,10 +116,10 @@ export class BrowserTextToSpeechProvider {
 }
 
 export class RecordedSpeechProvider {
-  get available() { return typeof window.MediaRecorder === 'function'; }
+  get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
 
-  start(stream, { onLimit, onError }) {
+  start(stream, { silenceMs, onSpeech, onSilence, onIdleLimit, onError }) {
     this.stop();
     const supportedMime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
       .find(mime => MediaRecorder.isTypeSupported?.(mime));
@@ -131,7 +133,7 @@ export class RecordedSpeechProvider {
       let failed = false;
       recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
       recorder.onstop = () => {
-        if (this.recorder === recorder) clearTimeout(this.limitTimer);
+        if (this.recorder === recorder) this.stopMonitoring();
         const mimeType = parts.find(part => part.type)?.type || recorder.mimeType;
         resolve(failed ? null : new Blob(parts, { type: mimeType }));
       };
@@ -142,24 +144,82 @@ export class RecordedSpeechProvider {
       };
     });
     recorder.start();
-    this.limitTimer = setTimeout(() => {
-      if (recorder.state !== 'inactive') recorder.stop();
-      onLimit();
-    }, MAX_RECORDING_MS);
+    this.remainingMs = MAX_RECORDING_MS;
+    this.heardSpeech = false;
+    this.onLimit = () => (this.heardSpeech ? onSilence : onIdleLimit)();
+    this.armLimit();
+
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const context = this.audioContext = new AudioContext();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    this.audioSource = context.createMediaStreamSource(stream);
+    this.audioSource.connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    let activeFrames = 0;
+    let noiseFloor = 0.003;
+    this.activityTimer = setInterval(() => {
+      if (recorder.state !== 'recording' || context.state !== 'running') return;
+      analyser.getFloatTimeDomainData(samples);
+      let squareSum = 0;
+      for (const sample of samples) squareSum += sample * sample;
+      const rms = Math.sqrt(squareSum / samples.length);
+      const now = performance.now();
+      if (rms >= Math.max(0.009, noiseFloor * 2.5)) {
+        if (++activeFrames >= MIN_SPEECH_FRAMES || this.heardSpeech) {
+          this.lastSpeechAt = now;
+          if (!this.heardSpeech) {
+            this.heardSpeech = true;
+            onSpeech();
+          }
+        }
+      } else {
+        activeFrames = Math.max(0, activeFrames - 1);
+        noiseFloor = 0.96 * noiseFloor + 0.04 * rms;
+      }
+      if (this.heardSpeech && now - this.lastSpeechAt >= silenceMs) onSilence();
+    }, SPEECH_SAMPLE_MS);
+    this.contextTimer = setTimeout(() => {
+      if (context.state !== 'running') onError();
+    }, SPEECH_START_TIMEOUT_MS);
+    context.resume().catch(() => {
+      if (this.recorder === recorder) onError();
+    });
+  }
+
+  armLimit() {
+    this.recordingStartedAt = performance.now();
+    this.limitTimer = setTimeout(this.onLimit, this.remainingMs);
+  }
+
+  stopMonitoring() {
+    clearTimeout(this.limitTimer);
+    clearTimeout(this.contextTimer);
+    clearInterval(this.activityTimer);
+    this.audioSource?.disconnect();
+    this.audioSource = null;
+    this.audioContext?.close().catch(() => {});
+    this.audioContext = null;
   }
 
   pause() {
-    if (this.recorder?.state === 'recording') this.recorder.pause();
+    if (this.recorder?.state !== 'recording') return;
+    clearTimeout(this.limitTimer);
+    this.remainingMs -= performance.now() - this.recordingStartedAt;
+    this.recorder.pause();
   }
 
   resume() {
-    if (this.recorder?.state === 'paused') this.recorder.resume();
+    if (this.recorder?.state !== 'paused') return;
+    this.lastSpeechAt = performance.now();
+    this.recorder.resume();
+    this.armLimit();
   }
 
   async finish() {
     const recorder = this.recorder;
     if (!recorder) return null;
-    clearTimeout(this.limitTimer);
+    this.stopMonitoring();
     if (recorder.state !== 'inactive') recorder.stop();
     const audio = await this.finished;
     if (this.recorder === recorder) this.recorder = null;
@@ -167,7 +227,7 @@ export class RecordedSpeechProvider {
   }
 
   stop() {
-    clearTimeout(this.limitTimer);
+    this.stopMonitoring();
     const recorder = this.recorder;
     this.recorder = null;
     this.finished = null;
@@ -212,8 +272,8 @@ export class BrowserSpeechToTextProvider {
         console.debug('[voice] discarded STT result while TTS is speaking');
         return;
       }
-      if (interim) onInterim?.(interim.trim());
       if (finalText) onFinal?.(finalText.trim());
+      if (interim) onInterim?.(interim.trim());
     };
     recognition.onend = () => {
       clearTimeout(this.startTimer);
@@ -266,7 +326,10 @@ export async function requestInterviewCamera() {
 
 export async function requestInterviewMicrophone() {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access is not supported in this browser.');
-  return navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+  return navigator.mediaDevices.getUserMedia({
+    video: false,
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
 }
 
 export function stopInterviewMedia(stream) {

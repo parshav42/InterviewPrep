@@ -39,13 +39,13 @@ The API listens on http://127.0.0.1:8002 and the frontend is served by the API i
 ## Browser media flow
 
 - Camera requests use a separate `getUserMedia({ video: true, audio: false })` stream.
-- Microphone requests use `getUserMedia({ audio: true, video: false })`.
+- Microphone requests enable echo cancellation and noise suppression.
 - The microphone starts listening after the question audio ends.
 - STT uses `SpeechRecognition`/`webkitSpeechRecognition` with `continuous` and `interimResults` enabled.
-- Silence detection auto-submits three seconds after the last recognized speech. Candidates can also submit manually.
+- A time-of-day welcome explains the hands-free flow. A pause of about three seconds after speech automatically submits the answer and starts the next question.
 - Candidates can type their answer if microphone permission is denied or recording is unavailable.
 
-The live interview prefers browser speech. If question playback fails, the server generates WAV audio with eSpeak NG. If browser recognition fails with the microphone still available, the browser records the spoken answer and sends it for English transcription with Vosk when the candidate selects **Submit answer**. The Docker image includes both fallbacks.
+The live interview prefers browser speech. If question playback fails, the server generates WAV audio with eSpeak NG. If browser recognition fails with the microphone still available, the browser detects when the candidate finishes speaking and sends the recording for English transcription with Vosk. Silence before an answer leaves the current question open. The Docker image includes both fallbacks.
 
 ## Verification commands
 
