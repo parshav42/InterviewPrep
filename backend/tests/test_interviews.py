@@ -1,12 +1,19 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from threading import Event
 from uuid import UUID
+from zipfile import ZipFile
 
 import pytest
 from fastapi import HTTPException
 
 from app.db.database import SessionLocal
-from app.db.models.domain import AIUsage, Credit, CreditTransaction, Interview, InterviewStatus
+from app.db.models.domain import AIUsage, Answer, Credit, CreditTransaction, Interview, InterviewMedia, InterviewQuestion, InterviewStatus, Resume
+from app.schemas.ai import QuestionOutput
+from app.services.llm.base import LLMResult
+from app.services.llm.structured_service import StructuredLLMService
 from app.services.storage_service import PrivateStorage
 from tests.test_resumes import pdf_bytes
 
@@ -26,13 +33,15 @@ def test_interview_ownership_and_flow(client):
     assert client.get(f"/api/interviews/{interview['id']}", headers=other).status_code == 404
     started = client.post(f"/api/interviews/{interview['id']}/start", headers=owner)
     assert started.status_code == 200
+    assert datetime.fromisoformat(started.json()["expires_at"]).tzinfo is not None
     questions = client.get(f"/api/interviews/{interview['id']}/questions/current", headers=owner)
     assert questions.status_code == 200
     question_text = questions.json()["question_text"]
     assert client.post(f"/api/interviews/{interview['id']}/answer", headers=owner, json={"question_id": questions.json()["id"], "answer_text": question_text}).status_code == 422
     feedback = client.post(f"/api/interviews/{interview['id']}/answer", headers=owner, json={"question_id": questions.json()["id"], "answer_text": "I would explain the design and measure the outcome."})
     assert feedback.status_code == 200
-    assert feedback.json()["overall_score"] if "overall_score" in feedback.json() else feedback.json()["technical_score"]
+    assert feedback.json()["feedback_pending"] is True
+    assert client.get(f"/api/interviews/{interview['id']}/feedback", headers=owner).json()[0]["technical_score"] > 0
     assert client.get(f"/api/interviews/{interview['id']}", headers=owner).status_code == 200
 
 
@@ -116,7 +125,7 @@ def test_admin_user_detail_includes_profile_resume_and_media(client):
 
     owner = auth_headers(client, "detail-user@example.com")
     valid_pdf = pdf_bytes()
-    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", valid_pdf, "application/pdf")}).json()
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("履歴書.pdf", valid_pdf, "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     user_id = UUID(client.get("/api/user/profile", headers=owner).json()["id"])
     interview_id = UUID(interview["id"])
@@ -130,10 +139,13 @@ def test_admin_user_detail_includes_profile_resume_and_media(client):
     response = client.get(f"/api/admin/users/{user_id}", headers=admin_headers)
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["resume"]["filename"] == "resume.pdf"
+    assert payload["resume"]["filename"] == "履歴書.pdf"
     assert len(payload["interviews"]) >= 1
     assert len(payload["media"]) == 1
     assert payload["media"][0]["metadata"]["camera"] == "front"
+    downloaded = client.get(payload["resume"]["download_url"], headers=admin_headers)
+    assert downloaded.status_code == 200 and downloaded.content == valid_pdf
+    assert "filename*=UTF-8''" in downloaded.headers["content-disposition"]
 
 
 def test_admin_user_download_all_bundle_includes_resume_and_media(client):
@@ -166,9 +178,9 @@ def test_admin_user_download_all_bundle_includes_resume_and_media(client):
     response = client.get(f"/api/admin/users/{user_id}/download-all", headers=headers)
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("application/zip")
-    payload = response.content
-    assert b"resume.pdf" in payload
-    assert b"capture.jpg" in payload
+    with ZipFile(BytesIO(response.content)) as bundle:
+        assert bundle.read("resume/resume.pdf") == valid_pdf
+        assert bundle.read("media/capture.jpg") == b"fake-jpg-data"
 
 
 def test_question_cap_completes_interview_and_persists_final_feedback(client, monkeypatch):
@@ -205,13 +217,14 @@ def test_interview_asks_multiple_questions(client, monkeypatch):
     assert client.post(f"/api/interviews/{interview_id}/start", headers=owner).status_code == 200
 
     question_numbers = []
+    question_texts = set()
     for answer_number in range(3):
         question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
         question_numbers.append(question["question_number"])
         if answer_number == 0:
             assert question["question_text"].startswith("Hi multiple-questions, welcome")
-        if answer_number == 1:
-            assert question["question_text"].startswith("Thanks for sharing that")
+        assert question["question_text"] not in question_texts
+        question_texts.add(question["question_text"])
         response = client.post(f"/api/interviews/{interview_id}/answer", headers=owner, json={"question_id": question["id"], "answer_text": f"A detailed answer with evidence {answer_number + 1}"})
         assert response.status_code == 200
         payload = response.json()
@@ -225,29 +238,120 @@ def test_interview_asks_multiple_questions(client, monkeypatch):
     assert question_numbers == [1, 2, 3]
 
 
-def test_llm_followup_failure_uses_deterministic_question_fallback(client, monkeypatch):
-    from app.services.llm.service import get_llm_service
+def test_batch_failure_uses_ready_questions(client, monkeypatch):
     from app.services.llm.qwen_provider import LLMProviderError
 
-    service = get_llm_service()
-    original_generate = service.provider.generate
+    async def fail_batch(self, context, **kwargs):
+        raise LLMProviderError("provider unavailable", error_type="provider_unavailable")
 
-    async def fail_followup(messages, **kwargs):
-        if "Generate one personalized" in messages[0]["content"] and "Current question number: 2" in messages[1]["content"]:
-            raise LLMProviderError("provider unavailable", error_type="provider_unavailable")
-        return await original_generate(messages, **kwargs)
-
-    monkeypatch.setattr(service.provider, "generate", fail_followup)
+    monkeypatch.setattr(StructuredLLMService, "generate_question_batch", fail_batch)
     owner = auth_headers(client, "fallback@example.com")
     resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     interview_id = interview["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=owner).status_code == 200
-    question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
-    assert client.post(f"/api/interviews/{interview_id}/answer", headers=owner, json={"question_id": question["id"], "answer_text": "A measurable answer"}).status_code == 200
-    next_question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
-    assert next_question["question_number"] == 2
-    assert next_question["question_text"] == "How would you improve the reliability of a tool or system you have worked on?"
+    for number in range(1, 6):
+        question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
+        assert question["question_number"] == number
+        response = client.post(f"/api/interviews/{interview_id}/answer", headers=owner, json={"question_id": question["id"], "skipped": True})
+        assert response.status_code == 200
+    assert response.json()["next_question"]["question_number"] == 6
+    assert response.json()["next_question"]["question_text"] == "How would you improve the reliability of a tool or system you have worked on?"
+
+
+def test_questions_advance_while_ollama_prepares_and_grades(client, monkeypatch):
+    planning_started = Event()
+    release_plan = Event()
+    grading_started = Event()
+    release_grade = Event()
+    original_evaluate = StructuredLLMService.evaluate_answer
+    personalized = "How would you diagnose an intermittent database deadlock?"
+
+    async def plan(self, context, *, interview_type, difficulty, count):
+        assert "Q5" in context and "Role: Backend Engineer" in context
+        assert (interview_type, difficulty, count) == ("Technical", "Advanced", 5)
+        planning_started.set()
+        assert await asyncio.to_thread(release_plan.wait, 10)
+        return [QuestionOutput(question=personalized, category="Technical", difficulty=difficulty)], LLMResult(text="{}")
+
+    async def evaluate(self, question, answer, context, **kwargs):
+        grading_started.set()
+        assert await asyncio.to_thread(release_grade.wait, 10)
+        return await original_evaluate(self, question, answer, context, **kwargs)
+
+    monkeypatch.setattr(StructuredLLMService, "generate_question_batch", plan)
+    monkeypatch.setattr(StructuredLLMService, "evaluate_answer", evaluate)
+    owner = auth_headers(client, "interview-while-preparing@example.com")
+    assert client.put("/api/user/target-role", headers=owner, json={"target_role": "Backend Engineer"}).status_code == 200
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
+    interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Advanced", "duration_target_minutes": 30}).json()
+    path = f"/api/interviews/{interview['id']}"
+
+    def current():
+        return client.get(f"{path}/questions/current", headers=owner).json()
+
+    def answer(question, **fields):
+        return client.post(f"{path}/answer", headers=owner, json={"question_id": question["id"], **fields})
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        start = executor.submit(client.post, f"{path}/start", headers=owner)
+        try:
+            assert planning_started.wait(5)
+            first = current()
+            assert first["question_number"] == 1
+            first_answer = executor.submit(answer, first, answer_text="I checked query plans and measured database latency.")
+            assert grading_started.wait(5)
+            # A replay while grading is in progress returns the same saved answer and the next question.
+            replay = answer(first, answer_text="I checked query plans and measured database latency.")
+            assert replay.json()["feedback_pending"] is True
+            next_question = replay.json()["next_question"]
+            for number in range(2, 6):
+                assert next_question["question_number"] == number
+                next_question = answer(next_question, skipped=True).json()["next_question"]
+            assert next_question["question_number"] == 6
+
+            release_plan.set()
+            assert start.result(timeout=5).status_code == 200
+            assert current() == next_question
+            following = answer(next_question, skipped=True).json()["next_question"]
+            assert (following["question_number"], following["question_text"]) == (7, personalized)
+            release_grade.set()
+            assert first_answer.result(timeout=5).json()["answer_id"] == replay.json()["answer_id"]
+        finally:
+            release_plan.set()
+            release_grade.set()
+
+    with SessionLocal() as db:
+        assert db.query(Answer).filter(Answer.question_id == UUID(first["id"])).count() == 1
+        assert db.query(InterviewQuestion).filter(InterviewQuestion.interview_id == UUID(interview["id"]), InterviewQuestion.question_number == 6).count() == 1
+
+
+def test_ending_early_cancels_unneeded_question_preparation(client, monkeypatch):
+    drafting = Event()
+    cancelled = Event()
+
+    async def plan(self, context, **kwargs):
+        drafting.set()
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(StructuredLLMService, "generate_question_batch", plan)
+    owner = auth_headers(client, "end-while-drafting@example.com")
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
+    interview = client.post("/api/interviews", headers=owner, json={
+        "resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 15,
+    }).json()
+    path = f"/api/interviews/{interview['id']}"
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        start = executor.submit(client.post, f"{path}/start", headers=owner)
+        assert drafting.wait(5)
+        ended = client.post(f"{path}/end", headers=owner)
+        assert ended.status_code == 200 and ended.json()["status"] == "COMPLETED"
+        assert cancelled.wait(3)
+        assert start.result(timeout=3).status_code == 200
+    assert client.get(path, headers=owner).json()["final_feedback_json"]
 
 
 def test_start_interview_without_credits_returns_no_credits_payload(client):
@@ -360,11 +464,17 @@ def test_remove_user_data_deletes_resources(client):
     current = client.get(f"/api/interviews/{interview['id']}/questions/current", headers=owner).json()
     client.post(f"/api/interviews/{interview['id']}/answer", headers=owner, json={"question_id": current["id"], "answer_text": "I built a recommendation system and improved accuracy by 12 percent."})
 
+    media_key = "uploads/practice-removal/sample.jpg"
+    storage = PrivateStorage()
+    storage.put(media_key, b"sample")
     with SessionLocal() as db:
         user_id = UUID(client.get("/api/user/profile", headers=owner).json()["id"])
         from app.db.models.domain import AnalyticsEvent
         db.add(AnalyticsEvent(user_id=user_id, event_name="interview_started", interview_id=UUID(interview["id"]), metadata_json={"source": "test"}))
+        db.add(InterviewMedia(user_id=user_id, interview_id=UUID(interview["id"]), media_type="photo", storage_key=media_key))
+        resume_key = db.get(Resume, UUID(resume["id"])).storage_key
         db.commit()
+    assert storage.exists(resume_key) and storage.exists(media_key)
 
     response = client.delete("/api/user/data", headers=owner)
     assert response.status_code == 200
@@ -374,6 +484,10 @@ def test_remove_user_data_deletes_resources(client):
     assert payload["removed"]["interviews"] >= 1
     assert client.get("/api/user/profile", headers=owner).status_code == 200
     assert client.get("/api/interviews", headers=owner).json() == []
+    assert not storage.exists(resume_key) and not storage.exists(media_key)
+    with SessionLocal() as db:
+        assert db.query(InterviewMedia).filter_by(user_id=user_id).count() == 0
+        assert db.query(AIUsage).filter_by(user_id=user_id).count() == 0
 
 
 def test_history_returns_real_score_and_duration(client):
@@ -405,15 +519,14 @@ def test_interview_prompt_includes_last_answer_quality(client, monkeypatch):
     assert start.status_code == 200
     first_question = client.get(f"/api/interviews/{interview['id']}/questions/current", headers=owner).json()
 
-    from app.services.llm.structured_service import StructuredLLMService
-    original = StructuredLLMService.generate_question
+    original = StructuredLLMService.evaluate_answer
     captured = {}
 
-    async def capture(self, context, **settings):
+    async def capture(self, question, answer, context, **settings):
         captured["context"] = context
-        return await original(self, context, **settings)
+        return await original(self, question, answer, context, **settings)
 
-    monkeypatch.setattr(StructuredLLMService, "generate_question", capture)
+    monkeypatch.setattr(StructuredLLMService, "evaluate_answer", capture)
     response = client.post(f"/api/interviews/{interview['id']}/answer", headers=owner, json={"question_id": first_question["id"], "answer_text": "I don't know"})
     assert response.status_code == 200
     assert "Last answer quality: vague" in captured["context"]
@@ -447,7 +560,12 @@ def test_saved_role_is_used_for_new_interviews_and_codes_are_graded(client):
         "question_id": opening["id"], "answer_text": "I wrote integration tests for a scheduling project to verify database transactions.",
     })
     assert response.status_code == 200
-    coding = response.json()["next_question"]
+    next_question = response.json()["next_question"]
+    for _ in range(4):
+        response = client.post(f"{second_path}/answer", headers=owner, json={"question_id": next_question["id"], "skipped": True})
+        assert response.status_code == 200
+        next_question = response.json()["next_question"]
+    coding = next_question
     assert (coding["category"], coding["answer_mode"], coding["difficulty"]) == ("Coding", "code", "Advanced")
     assert client.get(f"{second_path}/questions/current", headers=owner).json()["answer_mode"] == "code"
     result = client.post(f"{second_path}/answer", headers=owner, json={"question_id": coding["id"], "answer_text": "pass"})

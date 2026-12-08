@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
@@ -67,6 +67,14 @@ class InterviewResponse(BaseModel):
     final_feedback_json: dict | None
     created_at: datetime
 
+    @computed_field
+    @property
+    def expires_at(self) -> datetime | None:
+        if self.started_at is None:
+            return None
+        started_at = self.started_at if self.started_at.tzinfo else self.started_at.replace(tzinfo=timezone.utc)
+        return started_at + timedelta(minutes=self.duration_target_minutes)
+
 
 class InterviewHistoryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -120,6 +128,7 @@ class QuestionResponse(BaseModel):
 
 
 class AnswerResponse(FeedbackResponse):
+    feedback_pending: bool = False
     next_question: QuestionResponse | None = None
     is_complete: bool = False
     feedback_url: str | None = None

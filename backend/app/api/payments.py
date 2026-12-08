@@ -1,13 +1,13 @@
 import hashlib
 import hmac
 import json
-import time
 from typing import Annotated, Literal
+from uuid import uuid4
 
 import razorpay
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
@@ -37,10 +37,14 @@ class VerifyPaymentRequest(BaseModel):
 
 
 def _client() -> razorpay.Client:
+    if not settings.razorpay_key_id or not settings.razorpay_key_secret:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Payments are temporarily unavailable")
     return razorpay.Client(auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
 
 
 def _signature_matches(secret: str, payload: bytes, signature: str) -> bool:
+    if not secret:
+        return False
     expected = hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
 
@@ -53,9 +57,12 @@ def _balance(db: Session, user_id) -> int:
 def _fulfill_order(db: Session, order: PaymentOrder, payment_id: str | None) -> int:
     if order.status == "PAID":
         return _balance(db, order.user_id)
-    order.status = "PAID"
-    if payment_id:
-        order.razorpay_payment_id = payment_id
+    claimed = db.execute(
+        update(PaymentOrder).where(PaymentOrder.id == order.id, PaymentOrder.status != "PAID")
+        .values(status="PAID", razorpay_payment_id=payment_id or order.razorpay_payment_id)
+    )
+    if not claimed.rowcount:
+        return _balance(db, order.user_id)
     credit = grant_minutes(db, order.user_id, order.credits_minutes, order.razorpay_order_id, tx_type="PURCHASE")
     db.commit()
     return credit.balance_minutes
@@ -71,7 +78,7 @@ def create_order(
     razorpay_order = _client().order.create({
         "amount": plan["amount_paise"],
         "currency": "INR",
-        "receipt": f"{user.id}-{int(time.time())}",
+        "receipt": uuid4().hex,
         "notes": {"user_id": str(user.id), "credits_minutes": str(plan["interviews"])},
     })
     order = PaymentOrder(

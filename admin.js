@@ -1,9 +1,10 @@
-import { API_BASE_URL } from './js/api.js';
+import { API_BASE_URL } from './js/api.js?v=workspace-4';
 
 const TOKEN_KEY = 'interviewai_access_token';
 const REFRESH_INTERVAL_MS = 15000;
 let refreshTimer;
 let activeRequest;
+let activeController;
 let requestSequence = 0;
 
 function apiUrl(path) {
@@ -24,8 +25,16 @@ async function login(email, password) {
 }
 
 async function get(path, signal) {
-  const response = await fetch(apiUrl(path), { headers: { Authorization: `Bearer ${token()}` }, signal });
-  if (response.status === 401 || response.status === 403) { clearToken(); showAuth('Admin access required.'); throw new Error('Admin access required.'); }
+  const requestToken = token();
+  const response = await fetch(apiUrl(path), { headers: { Authorization: `Bearer ${requestToken}` }, signal });
+  if (response.status === 401 || response.status === 403) {
+    if (requestToken === token()) {
+      stopRefresh();
+      clearToken();
+      showAuth('Admin access required.');
+    }
+    throw new Error('Admin access required.');
+  }
   if (!response.ok) throw new Error(`Request failed: ${response.status}`);
   return response.json();
 }
@@ -34,6 +43,11 @@ function showAuth(message = '') {
   document.querySelector('#auth-panel').hidden = false;
   document.querySelector('#dashboard-panel').hidden = true;
   document.querySelector('#auth-error').textContent = message;
+  const detail = document.querySelector('#user-detail-panel');
+  if (detail) {
+    detail.hidden = true;
+    detail.replaceChildren();
+  }
 }
 
 function showDashboard() {
@@ -44,7 +58,7 @@ function showDashboard() {
 async function load() {
   if (activeRequest) return activeRequest;
   const requestId = ++requestSequence;
-  const controller = new AbortController();
+  const controller = activeController = new AbortController();
   const error = document.querySelector('#error');
   error.textContent = '';
   activeRequest = (async () => {
@@ -54,12 +68,15 @@ async function load() {
         get('/api/admin/users?page=1&page_size=100', controller.signal)
       ]);
       if (requestId !== requestSequence) return;
-      renderDashboard(dashboard, usersPage.items || []);
+      renderDashboard(dashboard, usersPage.items || [], usersPage.total);
       document.querySelector('#last-updated').textContent = `Last updated ${new Date().toLocaleTimeString()}`;
     } catch (loadError) {
       if (loadError.name !== 'AbortError' && requestId === requestSequence) error.textContent = 'Dashboard data is temporarily unavailable. Please try again.';
     } finally {
-      if (requestId === requestSequence) activeRequest = null;
+      if (requestId === requestSequence) {
+        activeRequest = null;
+        activeController = null;
+      }
     }
   })();
   return activeRequest;
@@ -215,18 +232,19 @@ function renderUserDetail(user) {
   });
 }
 async function loadUserDetail(userId) {
+  const requestToken = token();
   try {
     const user = await get(`/api/admin/users/${userId}`);
-    renderUserDetail(user);
+    if (requestToken === token()) renderUserDetail(user);
   } catch (error) {
     const errorNode = document.querySelector('#error');
     if (errorNode) errorNode.textContent = error.message || 'Could not load user profile.';
   }
 }
-function renderDashboard(dashboard, users = dashboard.recent_users || []) {
+function renderDashboard(dashboard, users, userTotal) {
   const metrics = [['Total users', dashboard.total_users], ['Active users', dashboard.active_users], ['Total resumes', dashboard.total_resumes], ['Total jobs', dashboard.total_jobs], ['Total interviews', dashboard.total_interviews], ['Completed interviews', dashboard.completed_interviews], ['AI requests', dashboard.ai_requests], ['AI failures', dashboard.ai_failures], ['Avg latency', `${dashboard.average_llm_latency_ms} ms`], ['Estimated AI cost', `$${Number(dashboard.estimated_ai_cost).toFixed(2)}`]];
   document.querySelector('#metrics').innerHTML = metrics.map(([label, value]) => `<article class="card stat-card"><div class="stat-top"><span>${label}</span></div><strong class="stat-value">${escapeHtml(value)}</strong></article>`).join('');
-  document.querySelector('#user-count').textContent = `${users.length} total`;
+  document.querySelector('#user-count').textContent = users.length === userTotal ? `${userTotal} total` : `${users.length} of ${userTotal}`;
   document.querySelector('#users').innerHTML = users.length ? users.map(user => {
     const initials = escapeHtml(user.avatar_initials || (user.full_name || user.email || 'U').slice(0, 2).toUpperCase());
     const resumeName = user.resume_filename ? escapeHtml(user.resume_filename) : 'No resume';
@@ -253,15 +271,40 @@ function renderDashboard(dashboard, users = dashboard.recent_users || []) {
 }
 
 function startRefresh() { clearInterval(refreshTimer); refreshTimer = setInterval(load, REFRESH_INTERVAL_MS); }
-function stopRefresh() { clearInterval(refreshTimer); refreshTimer = undefined; requestSequence += 1; }
+function stopRefresh() {
+  clearInterval(refreshTimer);
+  refreshTimer = undefined;
+  requestSequence += 1;
+  activeController?.abort();
+  activeController = null;
+  activeRequest = null;
+}
 
-document.querySelector('#admin-login').addEventListener('click', async () => {
+document.querySelector('#admin-login-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = document.querySelector('#admin-login');
   const error = document.querySelector('#auth-error');
   error.textContent = '';
-  try { await login(document.querySelector('#admin-email').value, document.querySelector('#admin-password').value); showDashboard(); await load(); }
+  button.disabled = true;
+  try {
+    await login(document.querySelector('#admin-email').value, document.querySelector('#admin-password').value);
+    document.querySelector('#admin-password').value = '';
+    showDashboard();
+    startRefresh();
+    await load();
+  }
   catch (loginError) { error.textContent = loginError.message; }
+  finally { button.disabled = false; }
 });
 document.querySelector('#refresh').addEventListener('click', load);
-document.querySelector('#admin-logout').addEventListener('click', () => { stopRefresh(); clearToken(); showAuth(''); });
+document.querySelector('#admin-logout').addEventListener('click', () => {
+  const sessionToken = token();
+  stopRefresh();
+  clearToken();
+  showAuth('');
+  if (sessionToken) {
+    fetch(apiUrl('/api/auth/logout'), { method: 'POST', headers: { Authorization: `Bearer ${sessionToken}` } }).catch(() => {});
+  }
+});
 
 if (token()) { showDashboard(); load(); startRefresh(); } else showAuth('');

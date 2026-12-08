@@ -2,6 +2,7 @@ import io
 import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -28,14 +29,11 @@ def initials_for(name: str | None, email: str | None) -> str:
     return source[0].upper() if source else "U"
 
 
-def resume_payload_for_user(db: Session, user_id: str | UUID) -> dict | None:
+def resume_payload_for_user(db: Session, user_id: UUID, storage: PrivateStorage) -> dict | None:
     resume = db.scalar(select(Resume).where(Resume.user_id == user_id, Resume.deleted_at.is_(None)).order_by(Resume.uploaded_at.desc()))
     if not resume:
         return None
-    storage = PrivateStorage()
-    try:
-        storage.get(resume.storage_key)
-    except FileNotFoundError:
+    if not storage.exists(resume.storage_key):
         return None
     return {"id": str(resume.id), "filename": resume.original_filename, "file_type": resume.file_type, "url": f"/api/admin/users/{user_id}/resume"}
 
@@ -69,8 +67,9 @@ def dashboard(db: Annotated[Session, Depends(get_db)]) -> dict:
     recent_users = list(db.scalars(select(User).order_by(User.created_at.desc()).limit(5)))
     recent_interviews = list(db.scalars(select(Interview).order_by(Interview.created_at.desc()).limit(5)))
     recent_users_payload = []
+    storage = PrivateStorage()
     for user in recent_users:
-        resume = resume_payload_for_user(db, user.id)
+        resume = resume_payload_for_user(db, user.id, storage)
         recent_users_payload.append({
             "id": str(user.id),
             "email": user.email,
@@ -117,8 +116,9 @@ def users(page: int = 1, page_size: int = 25, search: str | None = None, db: Ses
         count_query = count_query.where(func.lower(User.email).like(term) | func.lower(User.full_name).like(term))
     rows = list(db.scalars(query.offset((page - 1) * page_size).limit(page_size)))
     items = []
+    storage = PrivateStorage()
     for row in rows:
-        resume = resume_payload_for_user(db, row.id)
+        resume = resume_payload_for_user(db, row.id, storage)
         items.append({
             "id": str(row.id),
             "email": row.email,
@@ -134,6 +134,17 @@ def users(page: int = 1, page_size: int = 25, search: str | None = None, db: Ses
     return {"items": items, "page": page, "page_size": page_size, "total": db.scalar(count_query) or 0}
 
 
+def download_name(original: str, fallback: str) -> str:
+    name = original.replace("\\", "/").rsplit("/", 1)[-1]
+    return "".join(character for character in name if character.isprintable()).strip(" .") or fallback
+
+
+def file_download(content: bytes, media_type: str, filename: str) -> Response:
+    escaped = quote(filename, safe="")
+    disposition = f'filename="{filename}"' if filename == escaped else f"filename*=UTF-8''{escaped}"
+    return Response(content=content, media_type=media_type, headers={"Content-Disposition": f"attachment; {disposition}"})
+
+
 @router.get("/users/{user_id}/resume")
 def user_resume_download(user_id: UUID, admin: Annotated[User, Depends(admin_user)], db: Annotated[Session, Depends(get_db)]) -> Response:
     resume = db.scalar(select(Resume).where(Resume.user_id == user_id, Resume.deleted_at.is_(None)).order_by(Resume.uploaded_at.desc()))
@@ -144,7 +155,7 @@ def user_resume_download(user_id: UUID, admin: Annotated[User, Depends(admin_use
         content = storage.get(resume.storage_key)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resume file not found") from exc
-    return Response(content=content, media_type=resume.file_type or "application/octet-stream", headers={"Content-Disposition": f'inline; filename="{resume.original_filename}"'})
+    return file_download(content, resume.file_type or "application/octet-stream", download_name(resume.original_filename, "resume.pdf"))
 
 
 @router.get("/users/{user_id}/media/{media_id}")
@@ -157,7 +168,7 @@ def user_media_download(user_id: UUID, media_id: UUID, admin: Annotated[User, De
         content = storage.get(media.storage_key)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Media file not found") from exc
-    return Response(content=content, media_type=media.content_type or "application/octet-stream", headers={"Content-Disposition": f'inline; filename="{media.original_filename or media.storage_key}"'})
+    return file_download(content, media.content_type or "application/octet-stream", download_name(media.original_filename or media.storage_key, "media"))
 
 
 @router.get("/users/{user_id}/download-all")
@@ -177,27 +188,31 @@ def user_download_all(user_id: UUID, admin: Annotated[User, Depends(admin_user)]
             try:
                 content = storage.get(resume.storage_key)
             except FileNotFoundError:
-                content = b""
-            archive.writestr(f"resume/{resume.original_filename or 'resume.pdf'}", content)
+                pass
+            else:
+                archive.writestr(f"resume/{download_name(resume.original_filename, 'resume.pdf')}", content)
 
         for index, media in enumerate(media_items, start=1):
             try:
                 content = storage.get(media.storage_key)
             except FileNotFoundError:
                 continue
-            filename = media.original_filename or f"media_{index}"
-            archive.writestr(f"media/{filename}", content)
+            filename = download_name(media.original_filename or "", f"media_{index}")
+            member = f"media/{filename}"
+            if member in archive.NameToInfo:
+                member = f"media/{index}_{filename}"
+            archive.writestr(member, content)
 
     bundle_bytes = bundle.getvalue()
-    bundle_name = f"{(target.full_name or target.email or 'user').replace(' ', '_')}_bundle.zip"
-    return Response(content=bundle_bytes, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{bundle_name}"'})
+    bundle_name = download_name(target.full_name or target.email or "user", "user").replace(" ", "_")
+    return file_download(bundle_bytes, "application/zip", f"{bundle_name}_bundle.zip")
 
 
 @router.get("/users/{user_id}")
 def user_detail(user_id: UUID, request: Request, admin: Annotated[User, Depends(admin_user)], db: Annotated[Session, Depends(get_db)]) -> dict:
     target = db.get(User, user_id)
     if not target:
-        return {"detail": "User not found"}
+        raise HTTPException(status_code=404, detail="User not found")
     audit(db, admin, "view_user", "user", str(user_id), request)
     resume = db.scalar(select(Resume).where(Resume.user_id == user_id, Resume.deleted_at.is_(None)).order_by(Resume.uploaded_at.desc()))
     interviews = list(db.scalars(select(Interview).where(Interview.user_id == user_id).order_by(Interview.created_at.desc())))

@@ -1,16 +1,17 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
 from app.db.database import get_db
 from app.db.models.user import User
-from app.db.models.domain import Interview, Job, Resume
+from app.db.models.domain import AdminAuditLog, AIUsage, AnalyticsEvent, Answer, Credit, CreditTransaction, Feedback, Interview, InterviewMedia, InterviewQuestion, Job, PaymentOrder, Resume
 from app.schemas.auth import TargetRoleUpdate, UserResponse
-from app.db.models.domain import Credit
+from app.services.storage_service import PrivateStorage
 
 router = APIRouter(prefix="/api/user", tags=["user"])
 
@@ -44,18 +45,36 @@ def update_profile(full_name: str, user: Annotated[User, Depends(current_user)],
 
 @router.delete("/account", status_code=204)
 def delete_account(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> None:
+    remove_practice_data(user, db)
+    for model in (PaymentOrder, CreditTransaction, Credit):
+        db.execute(delete(model).where(model.user_id == user.id))
+    db.execute(delete(AdminAuditLog).where(AdminAuditLog.admin_user_id == user.id))
     db.delete(user)
     db.commit()
 
 
 @router.delete("/data")
 def delete_user_data(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> dict[str, dict[str, int]]:
-    from app.db.models.domain import AnalyticsEvent, Answer, Feedback, InterviewQuestion
+    removed = remove_practice_data(user, db)
+    user.target_role = None
+    db.commit()
+    return {"removed": removed}
 
+
+def remove_practice_data(user: User, db: Session) -> dict[str, int]:
     interview_ids = db.scalars(select(Interview.id).where(Interview.user_id == user.id)).all()
     answer_ids = db.scalars(select(Answer.id).where(Answer.user_id == user.id)).all()
+    resume_keys = db.scalars(select(Resume.storage_key).where(Resume.user_id == user.id)).all()
+    media_keys = db.scalars(select(InterviewMedia.storage_key).where(InterviewMedia.user_id == user.id)).all()
+    if resume_keys or media_keys:
+        try:
+            storage = PrivateStorage()
+            for key in (*resume_keys, *media_keys):
+                storage.delete(key)
+        except (OSError, BotoCoreError, ClientError) as exc:
+            raise HTTPException(status_code=503, detail="Could not remove all stored files. Please try again.") from exc
     removed = {
-        "resumes": len(db.scalars(select(Resume.id).where(Resume.user_id == user.id)).all()),
+        "resumes": len(resume_keys),
         "jobs": len(db.scalars(select(Job.id).where(Job.user_id == user.id)).all()),
         "interviews": len(interview_ids),
     }
@@ -64,13 +83,13 @@ def delete_user_data(user: Annotated[User, Depends(current_user)], db: Annotated
     db.query(Answer).filter(Answer.user_id == user.id).delete(synchronize_session=False)
     if interview_ids:
         db.query(InterviewQuestion).filter(InterviewQuestion.interview_id.in_(interview_ids)).delete(synchronize_session=False)
-    db.query(AnalyticsEvent).filter(AnalyticsEvent.user_id == user.id).delete(synchronize_session=False)
+    db.execute(delete(AnalyticsEvent).where(AnalyticsEvent.user_id == user.id))
+    db.execute(delete(AIUsage).where(AIUsage.user_id == user.id))
+    db.execute(delete(InterviewMedia).where(InterviewMedia.user_id == user.id))
     db.query(Interview).filter(Interview.user_id == user.id).delete(synchronize_session=False)
     db.query(Job).filter(Job.user_id == user.id).delete(synchronize_session=False)
     db.query(Resume).filter(Resume.user_id == user.id).delete(synchronize_session=False)
-    user.target_role = None
-    db.commit()
-    return {"removed": {"resumes": removed["resumes"], "jobs": removed["jobs"], "interviews": removed["interviews"]}}
+    return removed
 
 
 @router.get("/export")

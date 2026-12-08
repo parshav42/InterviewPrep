@@ -2,6 +2,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import boto3
+from botocore.exceptions import ClientError
 
 from app.core.config import get_settings
 
@@ -32,13 +33,26 @@ class PrivateStorage:
 
     def get(self, key: str) -> bytes:
         if self.client:
-            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+            try:
+                with self.client.get_object(Bucket=self.bucket, Key=key)["Body"] as body:
+                    return body.read()
+            except self.client.exceptions.NoSuchKey as exc:
+                raise FileNotFoundError(key) from exc
         return (self.root / key).read_bytes()
+
+    def exists(self, key: str) -> bool:
+        if self.client:
+            try:
+                self.client.head_object(Bucket=self.bucket, Key=key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                    return False
+                raise
+            return True
+        return (self.root / key).is_file()
 
     def delete(self, key: str) -> None:
         if self.client:
             self.client.delete_object(Bucket=self.bucket, Key=key)
             return
-        destination = self.root / key
-        if destination.exists():
-            destination.unlink()
+        (self.root / key).unlink(missing_ok=True)

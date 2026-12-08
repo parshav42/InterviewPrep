@@ -14,6 +14,18 @@ class MockLLMProvider:
             text = '{"name":null,"education":[],"skills":["Python"],"programming_languages":["Python"],"frameworks":[],"projects":[],"internships":[],"experience":[],"certifications":[],"achievements":[],"resume_improvements":["If accurate, add a measurable result to your project descriptions, such as time saved or users supported.","Consider adding a short summary that connects your Python experience to the roles you want."]}'
         elif "job requirements" in system.lower():
             text = '{"required_skills":["Python"],"preferred_skills":[],"technical_topics":["Machine Learning"],"responsibilities":[],"experience_requirements":[],"interview_topics":["Technical fundamentals"]}'
+        elif "after the opening round" in system.lower():
+            if "\n\nHR interview." in system:
+                questions = [("HR", "What would help you settle into your first month in this role?")]
+            elif "\n\nBehavioral interview." in system:
+                questions = [("Behavioral", "Tell me about a time you delivered a result despite a difficult constraint.")]
+            else:
+                questions = [("Technical", "How would you find the cause of slow database transactions?")]
+                if any(term in lower_prompt for term in ("engineer", "developer", "programmer")):
+                    questions.insert(0, ("Coding", "Write a function that returns the first duplicate in a list, or None if all values are unique."))
+            text = json.dumps({"questions": [
+                {"question": question, "category": category, "difficulty": "Intermediate"} for category, question in questions
+            ]})
         elif "evaluate the answer" in system.lower():
             technical = 82 if "design" in lower_prompt or "architecture" in lower_prompt else 74
             communication = 80 if "clear" in lower_prompt or "explain" in lower_prompt else 72

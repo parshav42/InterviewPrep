@@ -9,7 +9,7 @@ Use this checklist on a real Chrome browser with a working camera and microphone
 5. Allow camera and microphone permissions. Expected: camera preview and both permissions are active.
 6. Confirm the question is spoken aloud by browser speech synthesis.
 7. Speak a clear answer. Expected: the final transcript appears.
-8. Stop speaking and stay silent for about 2.5 seconds. Expected: the answer POST completes and the next question appears.
+8. Stop speaking and stay silent for about three seconds. The answer submits and the next question appears.
 9. End the interview. Expected: final feedback and score render.
 10. Repeat with camera permission denied. Expected: camera fallback is shown and the interview continues.
 11. Repeat with microphone permission denied. Expected: microphone error and text input fallback appear.

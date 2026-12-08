@@ -16,6 +16,7 @@ test-results/
 *.log
 *.sqlite3
 *.db
+*.db-journal
 .DS_Store
 
 # local generated artifacts

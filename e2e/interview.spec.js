@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
 
-const apiBase = process.env.E2E_API_BASE || 'http://127.0.0.1:8002/api';
 const password = 'correct horse battery';
 
 function pdfFixture() {
@@ -9,12 +8,14 @@ function pdfFixture() {
 
 test('fake-media authenticated interview flow', async ({ page, request }) => {
   const email = `e2e-${Date.now()}@example.com`;
-  const register = await request.post(`${apiBase}/auth/register`, { data: { email, password, full_name: 'E2E Candidate' } });
+  const register = await request.post('/api/auth/register', { data: { email, password, full_name: 'E2E Candidate' } });
   expect(register.status()).toBe(201);
   const registered = await register.json();
   const auth = registered;
-  const verification = await request.post(`${apiBase}/auth/verify-email`, { params: { token: auth.verification_token } });
+  const verification = await request.post('/api/auth/verify-email', { params: { token: auth.verification_token } });
   expect(verification.status()).toBe(200);
+  const headers = { Authorization: `Bearer ${auth.access_token}` };
+  expect((await request.put('/api/user/target-role', { headers, data: { target_role: 'Backend Engineer' } })).ok()).toBeTruthy();
   const pageErrors = [];
   const consoleMessages = [];
   const answerRequests = [];
@@ -22,9 +23,8 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   page.on('console', message => consoleMessages.push(message.text()));
   page.on('request', request => { if (request.url().includes('/answer') && request.method() === 'POST') answerRequests.push(request); });
 
-  await page.addInitScript(({ accessToken, apiBaseUrl }) => {
+  await page.addInitScript(accessToken => {
     localStorage.setItem('interviewai_access_token', accessToken);
-    window.INTERVIEW_API_BASE = apiBaseUrl;
     window.__mediaStreams = [];
     window.__unhandledRejections = [];
     window.addEventListener('unhandledrejection', event => window.__unhandledRejections.push(String(event.reason)));
@@ -53,65 +53,175 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
     }
     window.SpeechRecognition = FakeRecognition;
     window.webkitSpeechRecognition = FakeRecognition;
-  }, { accessToken: auth.access_token, apiBaseUrl: apiBase });
+  }, auth.access_token);
   await page.goto('/');
-  await expect(page.getByText('Your workspace')).toBeVisible();
-  await expect(page.locator('body')).toContainText(/Your workspace/i);
+  await expect(page.getByRole('heading', { name: /Welcome back/ })).toBeVisible();
 
   await page.getByRole('button', { name: /Start new interview/ }).click();
   await page.locator('#resume-input').setInputFiles({ name: 'resume.pdf', mimeType: 'application/pdf', buffer: pdfFixture() });
-  await expect(page.locator('#resume-result')).toContainText('Resume analyzed');
-  expect(await page.locator('#resume-result').innerText()).toContain('Resume detected');
+  await expect(page.getByRole('region', { name: 'Extracted resume text' })).not.toBeEmpty();
+  await expect(page.locator('#resume-review li').first()).toBeVisible();
   await page.getByRole('button', { name: /Continue to job setup/ }).click();
   await page.locator('#prepare-interview').click();
-  await expect(page.getByText("You're all set.")).toBeVisible();
-  await page.getByRole('button', { name: /Enter interview/ }).click();
   await expect(page.locator('#user-video')).toBeVisible();
-  await expect(page.locator('.interviewer-card h1')).not.toHaveText('Waiting for interviewer...');
+  await expect(page.locator('.question-count')).toHaveText('Question 1');
   expect(await page.locator('.interviewer-card h1').innerText()).toMatch(/project|experience|role/i);
-  expect(await page.evaluate(() => window.__ttsCalls)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => window.__ttsCalls || 0)).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => window.__recognitionStarted)).toBe(true);
   await expect.poll(() => page.evaluate(() => typeof window.__recognition?.onresult)).toBe('function');
   expect(await page.evaluate(() => window.__voiceOrder.indexOf('speak-resolved') < window.__voiceOrder.indexOf('recognition-start'))).toBe(true);
   const questionOne = await page.locator('.interviewer-card h1').innerText();
-  await page.waitForTimeout(1000);
   await page.evaluate(question => {
     window.__recognition.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: question } }] });
   }, questionOne);
-  await page.waitForTimeout(100);
-  await page.waitForTimeout(100);
+  await expect.poll(() => consoleMessages.includes('[echo-filter] discarded STT result matching question')).toBe(true);
   expect(answerRequests).toHaveLength(0);
   expect(await page.evaluate(() => window.__mediaStreams.some(stream => stream.getVideoTracks()[0]?.readyState === 'live'))).toBe(true);
   expect(await page.evaluate(() => window.__mediaStreams.some(stream => stream.getAudioTracks()[0]?.readyState === 'live'))).toBe(true);
   expect(await page.evaluate(() => window.__recognition !== undefined)).toBe(true);
-  const initialTimer = await page.locator('#timer').innerText();
-  await page.waitForTimeout(2100);
-  expect(await page.locator('#timer').innerText()).not.toBe(initialTimer);
   const answers = [
     'I built a reliable machine learning pipeline with measurable latency improvements.',
     'I validated the model with holdout data and monitored precision in production.',
-    'I worked with product partners to define success metrics and ship the system.'
+    'I worked with product partners to define success metrics and ship the system.',
+    'I set up integration tests to verify the scheduling API.',
+    'I measured response times to compare implementation options.',
   ];
-  const questionNumbers = ['Question 2', 'Question 3', 'Question 4'];
   for (let index = 0; index < answers.length; index += 1) {
-    const answerResponse = page.waitForResponse(response => response.url().includes('/answer') && response.request().method() === 'POST');
+    await expect(page.locator('#stage-status')).toContainText('Listening');
+    const answerResponse = page.waitForResponse(response => response.url().includes('/answer') && response.request().method() === 'POST', { timeout: 10000 });
     await page.evaluate(answer => {
       window.__recognition.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: answer } }] });
     }, answers[index]);
-    await answerResponse;
-    await expect(page.locator('.question-count')).toContainText(questionNumbers[index]);
+    if (index > 0) await page.locator('#send-voice').click();
+    expect((await answerResponse).ok()).toBeTruthy();
+    await expect(page.locator('.question-count')).toHaveText(`Question ${index + 2}`);
   }
+  await expect(page.getByLabel('Write your code')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__ttsTexts.length)).toBe(6);
   const spokenQuestions = await page.evaluate(() => window.__ttsTexts);
-  expect(spokenQuestions).toHaveLength(4);
   expect(new Set(spokenQuestions).size).toBe(spokenQuestions.length);
-  expect(await page.locator('.question-count').innerText()).toContain('Question 4 of 10');
+  await page.getByLabel('Write your code').fill('pass');
+  await page.locator('#manual-answer-submit').click();
+  await expect(page.locator('.question-count')).toHaveText('Question 7');
+  const creditsBefore = await request.get('/api/user/credits', { headers });
+  await page.reload();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume interview' }).click();
+  await expect(page.locator('.question-count')).toHaveText('Question 7');
+  expect(await (await request.get('/api/user/credits', { headers })).json()).toEqual(await creditsBefore.json());
   await page.getByRole('button', { name: 'End interview' }).click();
   await page.getByRole('button', { name: 'End interview' }).last().click();
   await expect(page.locator('.results-hero h2')).toHaveText('Interview complete');
-  await expect(page.locator('.results-hero')).toContainText('solid interview');
+  await expect(page.getByRole('heading', { name: 'Average answer scores' })).toBeVisible();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'View feedback' }).click();
+  await expect(page.locator('.results-hero h2')).toHaveText('Interview complete');
 
   expect(pageErrors.filter(message => message.includes('ReferenceError'))).toEqual([]);
   expect(pageErrors).toEqual([]);
   expect(await page.evaluate(() => window.__unhandledRejections)).toEqual([]);
   console.log(JSON.stringify({ spokenQuestions, echoDiscarded: consoleMessages.includes('[echo-filter] discarded STT result matching question') }));
+});
+
+test('typed fallback, deadline, and practice data removal', async ({ page, request }) => {
+  const email = `e2e-typed-${Date.now()}@example.com`;
+  const registration = await request.post('/api/auth/register', { data: { email, password, full_name: 'Browser Candidate' } });
+  expect(registration.status()).toBe(201);
+  const { access_token: token } = await registration.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const upload = await request.post('/api/resumes/upload', { headers, multipart: { file: { name: 'resume.pdf', mimeType: 'application/pdf', buffer: pdfFixture() } } });
+  expect(upload.status()).toBe(201);
+  const resume = await upload.json();
+  const draft = await request.post('/api/interviews', { headers, data: { resume_id: resume.id, interview_type: 'HR', difficulty: 'Beginner', duration_target_minutes: 5 } });
+  expect(draft.status()).toBe(201);
+  const { id } = await draft.json();
+  const started = await request.post(`/api/interviews/${id}/start`, { headers });
+  expect(started.ok()).toBeTruthy();
+  const interview = await started.json();
+
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Denied for test', 'NotAllowedError'); };
+    window.SpeechSynthesisUtterance = undefined;
+  });
+  await page.goto('/');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume interview' }).click();
+  await expect(page.locator('.question-count')).toHaveText('Question 1');
+  await page.getByLabel('Type your response').fill('I enjoy helping teammates understand how to solve new problems.');
+  await page.locator('#manual-answer-submit').click();
+  await expect(page.locator('.question-count')).toHaveText('Question 2');
+
+  await page.clock.setFixedTime(new Date(Date.parse(interview.expires_at) + 1000));
+  await expect(page.locator('.results-hero h2')).toHaveText('Interview complete');
+  await expect(page.getByRole('heading', { name: 'Average answer scores' })).toBeVisible();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Remove data' }).click();
+  await expect(page.getByText('Practice data removed')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await expect(page.getByText('No resume uploaded')).toBeVisible();
+});
+
+test('admin sign-in, refresh, logout, and sign-in again', async ({ page, request }) => {
+  await page.goto('/admin');
+  await page.getByLabel('Email').fill('e2e-admin@example.com');
+  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password').press('Enter');
+  await expect(page.locator('#metrics')).toContainText('Total users');
+  await page.getByRole('button', { name: 'View profile' }).first().click();
+  await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+  const token = await page.evaluate(() => localStorage.getItem('interviewai_access_token'));
+  const refresh = page.waitForResponse(response => response.url().endsWith('/api/admin/dashboard'));
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  expect((await refresh).ok()).toBeTruthy();
+  const logoutRequest = page.waitForResponse(response => response.url().endsWith('/api/auth/logout'));
+  await page.getByRole('button', { name: 'Logout', exact: true }).click();
+  expect((await logoutRequest).status()).toBe(204);
+  expect((await request.get('/api/admin/dashboard', { headers: { Authorization: `Bearer ${token}` } })).status()).toBe(401);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Admin dashboard' })).toBeVisible();
+});
+
+test('simulated checkout verifies payment and refreshes interview credits', async ({ page, request }) => {
+  const registration = await request.post('/api/auth/register', {
+    data: { email: 'e2e-checkout@example.com', password, full_name: 'Checkout Candidate' },
+  });
+  expect(registration.status()).toBe(201);
+  const { access_token: token } = await registration.json();
+  let paid = false;
+  await page.route('https://checkout.razorpay.com/**', route => route.abort());
+  await page.route('**/api/payments/create-order', async route => {
+    expect(route.request().postDataJSON()).toEqual({ plan: 'starter' });
+    await route.fulfill({ json: { key_id: 'test_key', amount_paise: 4900, order_id: 'test_order' } });
+  });
+  await page.route('**/api/payments/verify', async route => {
+    expect(route.request().postDataJSON()).toEqual({
+      razorpay_order_id: 'test_order', razorpay_payment_id: 'test_payment', razorpay_signature: 'test_signature',
+    });
+    paid = true;
+    await route.fulfill({ json: { status: 'paid', balance_interviews: 6 } });
+  });
+  await page.route('**/api/user/credits', route => paid
+    ? route.fulfill({ json: { balance_interviews: 6 } })
+    : route.continue());
+  await page.addInitScript(accessToken => {
+    localStorage.setItem('interviewai_access_token', accessToken);
+    window.Razorpay = class {
+      constructor(options) { this.options = options; }
+      open() {
+        this.options.handler({ razorpay_order_id: this.options.order_id, razorpay_payment_id: 'test_payment', razorpay_signature: 'test_signature' });
+      }
+    };
+  }, token);
+  await page.goto('/');
+  const credits = page.getByRole('button', { name: 'Interview credits and plans' });
+  await expect(credits).toHaveText('5 credits');
+  await credits.click();
+  await page.getByRole('button', { name: /1 interview/ }).click();
+  await expect(credits).toHaveText('6 credits');
+  await expect(page.getByText('Payment successful. Credits added.')).toBeVisible();
 });

@@ -1,9 +1,10 @@
-import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi } from './api.js?v=workspace-2';
+import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi } from './api.js?v=workspace-4';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs';
 import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-2';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
+const ANSWER_SILENCE_TIMEOUT_MS = 3000;
 const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const MAX_SILENCE_TIMEOUT_MS = 60000;
 const MIN_ANSWER_LENGTH = 10;
@@ -112,7 +113,15 @@ function workspaceHeader() {
   </header>`;
 }
 function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interimTranscript: '', feedback: null, interviewState: 'IDLE' }); }
-async function logout() { await authApi.logout(); resetUserState(); window.history.replaceState({}, '', '#login'); render(); }
+async function logout() {
+  try { await authApi.logout(); }
+  catch { showToast('Signed out on this device.'); }
+  finally {
+    resetUserState();
+    window.history.replaceState({}, '', '#login');
+    render();
+  }
+}
 async function refreshCredits() {
   try {
     const profileResult = await userApi.profile().catch(() => null);
@@ -129,8 +138,8 @@ async function refreshCredits() {
 }
 async function purchasePlan(plan) {
   try {
-    const response = await paymentApi.createOrder(plan);
     if (typeof window.Razorpay !== 'function') throw new Error('Payment checkout is unavailable. Please refresh and try again.');
+    const response = await paymentApi.createOrder(plan);
     const checkout = new window.Razorpay({
       key: response.key_id,
       amount: response.amount_paise,
@@ -251,7 +260,7 @@ function syncJobSetupValidation() {
   const helper = document.querySelector('#job-title-help');
   if (button) {
     button.disabled = !state.user?.target_role || state.preparingInterview;
-    button.innerHTML = state.preparingInterview ? 'Preparing your first question…' : `Start interview ${icon('arrow')}`;
+    button.innerHTML = state.preparingInterview ? 'Joining interview…' : `Start interview ${icon('arrow')}`;
   }
   if (helper) helper.textContent = state.user?.target_role ? '' : 'Set your target role to start.';
 }
@@ -472,17 +481,24 @@ async function resultsFromApi() {
     return;
   }
   try {
-    const [interview, evaluations] = await Promise.all([
-      interviewApi.get(id),
-      interviewApi.feedback(id).catch(() => []),
-    ]);
+    let interview = await interviewApi.get(id);
+    while (content.isConnected && interview.status === 'COMPLETED' && !interview.final_feedback_json) {
+      content.querySelector('[role="status"]').textContent = 'Preparing your interview feedback…';
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      if (!content.isConnected) return;
+      interview = await interviewApi.get(id);
+    }
     if (!content.isConnected) return;
     const feedback = interview.final_feedback_json;
     if (!feedback) {
       content.innerHTML = '<p class="card panel muted">Final feedback isn’t available for this interview yet.</p>';
       return;
     }
+    const evaluations = await interviewApi.feedback(id).catch(() => []);
+    if (!content.isConnected) return;
     const score = Math.max(0, Math.min(100, Math.round(feedback.overall_score)));
+    const historyItem = state.interviews.find(item => item.id === id);
+    if (historyItem) Object.assign(historyItem, { status: interview.status, score: interview.overall_score });
     const dimensions = [
       ['Technical accuracy', 'technical_score'], ['Communication', 'communication_score'],
       ['Relevance', 'relevance_score'], ['Clarity', 'clarity_score'],
@@ -558,6 +574,15 @@ function setActiveQuestion(question) {
   });
 }
 
+function showInterviewResults() {
+  cleanupRealtimeInterview();
+  window.onbeforeunload = null;
+  state.interviewState = 'INTERVIEW_COMPLETE';
+  state.view = 'results';
+  render();
+  loadUserData();
+}
+
 function showSilencePrompt() {
   state.silencePrompt = true;
   updateRealtimeTranscript();
@@ -580,12 +605,7 @@ async function handleSilenceSkip() {
     state.processingAnswer = false;
     state.isSubmitting = false;
     if (response.is_complete) {
-      state.interviewState = 'INTERVIEW_COMPLETE';
-      cleanupRealtimeInterview();
-      window.onbeforeunload = null;
-      state.view = 'results';
-      render();
-      loadUserData();
+      showInterviewResults();
       return;
     }
     const next = response.next_question || await interviewApi.currentQuestion(state.interviewId);
@@ -595,6 +615,10 @@ async function handleSilenceSkip() {
   } catch (error) {
     state.processingAnswer = false;
     state.isSubmitting = false;
+    if (error.detail === 'Interview duration has expired') {
+      await finishInterview(true);
+      return;
+    }
     beginListening();
     showToast('Could not advance interview', normalizeApiError(error));
   }
@@ -614,7 +638,7 @@ function scheduleAnswerSubmission() {
         }
       }, MAX_SILENCE_TIMEOUT_MS - VOICE_SILENCE_TIMEOUT_MS);
     }
-  }, VOICE_SILENCE_TIMEOUT_MS);
+  }, state.transcript.trim() ? ANSWER_SILENCE_TIMEOUT_MS : VOICE_SILENCE_TIMEOUT_MS);
 }
 
 function beginListening() {
@@ -721,7 +745,7 @@ async function submitVoiceAnswer() {
   state.textToSpeech?.stop();
   state.microphoneStatus = 'PROCESSING';
   state.transcript = answerText;
-  setRealtimeState('PROCESSING_ANSWER', 'Analyzing your answer...');
+  setRealtimeState('PROCESSING_ANSWER', 'Saving your answer…');
   try {
     const feedback = await interviewApi.answer(id, { question_id: state.currentQuestionId, answer_text: answerText, response_duration_seconds: state.answerStartedAt ? Math.min(3600, Math.round((Date.now() - state.answerStartedAt) / 1000)) : null });
     if (state.view !== 'interview' || state.interviewId !== id) return;
@@ -730,10 +754,9 @@ async function submitVoiceAnswer() {
       state.processingAnswer = false;
       state.isSubmitting = false;
       state.interviewState = 'INTERVIEW_COMPLETE';
-      const showResults = () => { cleanupRealtimeInterview(); window.onbeforeunload = null; state.view = 'results'; render(); loadUserData(); };
       if (state.feedback.closing_text && state.speaker && state.textToSpeech?.available) {
-        state.textToSpeech.speak(state.feedback.closing_text, { onEnd: showResults, onError: showResults });
-      } else showResults();
+        state.textToSpeech.speak(state.feedback.closing_text, { onEnd: showInterviewResults, onError: showInterviewResults });
+      } else showInterviewResults();
       return;
     }
     const next = state.feedback.next_question || await interviewApi.currentQuestion(state.interviewId);
@@ -745,6 +768,10 @@ async function submitVoiceAnswer() {
   } catch (error) {
     state.processingAnswer = false;
     state.isSubmitting = false;
+    if (error.detail === 'Interview duration has expired') {
+      await finishInterview(true);
+      return;
+    }
     if (error.status === 422) {
       state.transcript = '';
       state.interimTranscript = '';
@@ -862,6 +889,7 @@ function cleanupRealtimeInterview() {
   state.microphoneStatus = 'MIC_OFF';
   state.voiceInitialized = false;
   state.processingAnswer = false;
+  state.isSubmitting = false;
   state.interviewDeadline = null;
   state.timerEnded = false;
   clearInterval(timerId);
@@ -944,7 +972,7 @@ function updateRealtimeMediaUi() {
 }
 
 function realtimeStateLabel() {
-  return { IDLE: 'Preparing interview', AI_THINKING: 'Preparing question audio', AI_SPEAKING: 'Interviewer speaking', LISTENING: 'Waiting for your answer', USER_SPEAKING: 'Listening to you', PROCESSING_ANSWER: 'Analyzing your answer', INTERVIEW_COMPLETE: 'Interview complete', ERROR: 'Interview needs attention' }[state.interviewState] || 'Preparing interview';
+  return { IDLE: 'Preparing interview', AI_THINKING: 'Preparing question audio', AI_SPEAKING: 'Interviewer speaking', LISTENING: 'Waiting for your answer', USER_SPEAKING: 'Listening to you', PROCESSING_ANSWER: 'Saving your answer', INTERVIEW_COMPLETE: 'Interview complete', ERROR: 'Interview needs attention' }[state.interviewState] || 'Preparing interview';
 }
 
 function realtimeLiveInterview() {
@@ -1034,6 +1062,7 @@ function interviewRows(items, showDuration = false) {
       <span class="session-status ${phase === 'COMPLETED' ? 'complete' : ''}">${status}</span>
       <span class="session-score">${score == null ? '—' : `${Math.round(score)}%`}</span>
       ${phase === 'COMPLETED' ? `<button class="btn btn-quiet view-result" type="button" data-feedback-id="${escapeHtml(item.id)}" aria-label="View feedback">View feedback ${icon('arrow')}</button>` : ''}
+      ${phase === 'IN_PROGRESS' ? `<button class="btn btn-quiet view-result" type="button" data-resume-interview="${escapeHtml(item.id)}" aria-label="Resume interview" title="Resume interview">Resume interview ${icon('arrow')}</button>` : ''}
     </li>`;
   }).join('')}</ul>`;
 }
@@ -1146,21 +1175,15 @@ async function loadUserData() {
 function render() { ({ dashboard: accountDashboard, resume, setup, interview: realtimeLiveInterview, results: resultsFromApi, history: accountHistory, 'resume-review': resumeReviewPage, profile: accountProfile, auth }[state.view] || accountDashboard)(); }
 function showLeaveWarning(nextView) {
   const dialog = openDialog('leave-warning-modal', 'Leave this interview?',
-    '<p class="subtle">Your answered questions will be saved.</p>',
+    '<p class="subtle">Your submitted answers are saved. The timer keeps running, and you can continue from History.</p>',
     '<button class="btn btn-secondary" data-close-dialog type="button" autofocus>Stay</button><button class="btn btn-danger" id="leave-interview" type="button">Leave interview</button>');
-  dialog.querySelector('#leave-interview').onclick = async event => {
-    event.currentTarget.disabled = true;
-    const id = state.interviewId;
+  dialog.querySelector('#leave-interview').onclick = () => {
+    if (state.processingAnswer) return;
     cleanupRealtimeInterview();
     window.onbeforeunload = null;
     state.view = nextView;
     dialog.close();
     render();
-    try {
-      if (id) await interviewApi.end(id);
-    } catch (error) {
-      showToast('Could not finish interview', normalizeApiError(error));
-    }
     loadUserData();
   };
 }
@@ -1168,15 +1191,15 @@ function showLeaveWarning(nextView) {
 let timerId;
 function startTimer() {
   clearInterval(timerId);
-  if (state.timerEnded) return;
+  if (state.timerEnded || state.interviewState === 'INTERVIEW_COMPLETE') return;
   timerId = setInterval(() => {
-    if (state.view !== 'interview') return clearInterval(timerId);
+    if (state.view !== 'interview' || state.interviewState === 'INTERVIEW_COMPLETE') return clearInterval(timerId);
     state.timer = Math.max(0, Math.ceil((state.interviewDeadline - Date.now()) / 1000));
     document.querySelector('#timer').textContent = formatTime(state.timer);
     if (state.timer === 0 && !state.processingAnswer) {
       clearInterval(timerId);
       state.timerEnded = true;
-      showEndModal();
+      finishInterview(true);
     }
   }, 1000);
 }
@@ -1185,10 +1208,14 @@ async function removeUserData() {
   if (!confirmed) return;
   try {
     await userApi.removeData();
-    resetUserState();
-    window.history.replaceState({}, '', '#login');
+    Object.assign(state, {
+      resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeReplacing: false,
+      jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, feedback: null,
+    });
+    if (state.user) state.user.target_role = null;
     render();
-    showToast('Account data removed');
+    showToast('Practice data removed');
+    loadUserData();
   } catch (error) {
     showToast('Could not remove your data', normalizeApiError(error));
   }
@@ -1224,6 +1251,7 @@ function bindEvents() {
     state.view = 'results';
     render();
   }));
+  document.querySelectorAll('[data-resume-interview]').forEach(button => button.addEventListener('click', () => resumeInterview(button)));
   document.querySelector('#profile-logout')?.addEventListener('click', logout);
   document.querySelector('#profile-remove-data')?.addEventListener('click', removeUserData);
   document.querySelector('#change-resume')?.addEventListener('click', () => {
@@ -1378,16 +1406,10 @@ async function prepareInterview() {
   try {
     const interview = await interviewApi.create(options);
     if (state.view !== 'setup' || token !== getAuthToken()) return;
-    await interviewApi.start(interview.id);
+    const started = await interviewApi.start(interview.id);
     const question = await interviewApi.currentQuestion(interview.id);
     if (state.view !== 'setup' || token !== getAuthToken()) return;
-    setActiveQuestion(question);
-    Object.assign(state, {
-      interviewId: interview.id, sttFallback: false, micPaused: false,
-      answerStartedAt: Date.now(), interviewState: 'IDLE', view: 'interview',
-    });
-    window.scrollTo(0, 0);
-    render();
+    enterInterview(started, question);
   } catch (error) {
     if (state.view !== 'setup') return;
     if (error.status === 402) openBuyPanel();
@@ -1397,6 +1419,78 @@ async function prepareInterview() {
     if (state.view === 'setup') syncJobSetupValidation();
   }
 }
+
+function enterInterview(interview, question) {
+  const duration = interview.duration_target_minutes;
+  setActiveQuestion(question);
+  Object.assign(state, {
+    interviewId: interview.id, type: interview.interview_type, difficulty: interview.difficulty, duration: `${duration} min`,
+    interviewDeadline: Date.parse(interview.expires_at) || Date.now() + duration * 60000,
+    sttFallback: false, micPaused: false, timerEnded: false,
+    answerStartedAt: Date.now(), interviewState: 'IDLE', view: 'interview',
+  });
+  window.scrollTo(0, 0);
+  render();
+}
+
+async function resumeInterview(button) {
+  if (state.preparingInterview) return;
+  const id = button.dataset.resumeInterview;
+  const token = getAuthToken();
+  const view = state.view;
+  const stillHere = () => state.view === view && token === getAuthToken();
+  state.preparingInterview = true;
+  button.disabled = true;
+  try {
+    let interview = await interviewApi.get(id);
+    if (!stillHere()) return;
+    if (interview.status === 'IN_PROGRESS' && Date.parse(interview.expires_at) <= Date.now()) {
+      interview = await interviewApi.end(id);
+    }
+    if (interview.status === 'COMPLETED') {
+      if (stillHere()) {
+        state.interviewId = id;
+        showInterviewResults();
+      }
+      return;
+    }
+    const question = await interviewApi.currentQuestion(id);
+    if (!stillHere()) return;
+    if (!question) {
+      state.interviewId = id;
+      showInterviewResults();
+      return;
+    }
+    enterInterview(interview, question);
+  } catch (error) {
+    if (stillHere()) showToast('Could not resume interview', normalizeApiError(error));
+  } finally {
+    state.preparingInterview = false;
+    button.disabled = false;
+  }
+}
+
+async function finishInterview(expired = false) {
+  if (state.view !== 'interview' || state.processingAnswer) return;
+  const id = state.interviewId;
+  state.processingAnswer = true;
+  clearSilenceTimer();
+  state.speechRecognition?.stop();
+  state.textToSpeech?.stop();
+  setRealtimeState('PROCESSING_ANSWER', expired ? 'Time is up. Saving interview…' : 'Saving interview…');
+  try {
+    await interviewApi.end(id);
+    if (state.view === 'interview' && state.interviewId === id) {
+      document.querySelector('#end-dialog')?.close();
+      showInterviewResults();
+    }
+  } catch (error) {
+    state.processingAnswer = false;
+    setRealtimeState('LISTENING', expired ? 'Time is up. End the interview to retry.' : 'Could not finish the interview.');
+    showToast('Could not save interview', normalizeApiError(error));
+  }
+}
+
 function showEndModal() {
   if (state.processingAnswer || document.querySelector('#end-dialog')) return;
   const dialog = openDialog('end-dialog', 'End this interview?',
@@ -1408,21 +1502,9 @@ function showEndModal() {
     button.disabled = true;
     cancel.disabled = true;
     dialog.oncancel = event => event.preventDefault();
-    button.textContent = 'Preparing feedback…';
-    clearSilenceTimer();
-    state.speechRecognition?.stop();
-    state.textToSpeech?.stop();
-    try {
-      if (getAuthToken() && state.interviewId) await interviewApi.end(state.interviewId);
-      cleanupRealtimeInterview();
-      window.onbeforeunload = null;
-      dialog.close();
-      state.interviewState = 'INTERVIEW_COMPLETE';
-      state.view = 'results';
-      render();
-      loadUserData();
-    } catch (error) {
-      showToast('Could not save interview', normalizeApiError(error));
+    button.textContent = 'Saving interview…';
+    await finishInterview();
+    if (dialog.open) {
       button.disabled = false;
       cancel.disabled = false;
       dialog.oncancel = null;

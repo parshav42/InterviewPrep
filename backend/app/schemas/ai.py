@@ -51,6 +51,22 @@ class QuestionOutput(BaseModel):
     rationale: str = Field(default="", max_length=2000)
 
 
+class QuestionDraft(BaseModel):
+    source: Literal["local", "public_web"]
+    public_search_topic: str | None = Field(max_length=96)
+    fallback: QuestionOutput
+
+
+class QuestionBatch(BaseModel):
+    questions: list[QuestionOutput] = Field(min_length=1)
+
+
+class QuestionBatchDraft(BaseModel):
+    source: Literal["local", "public_web"]
+    public_search_topic: str | None = Field(max_length=96)
+    fallback: QuestionBatch
+
+
 class AnswerEvaluation(BaseModel):
     technical_accuracy: float = Field(ge=0, le=100)
     communication: float = Field(ge=0, le=100)

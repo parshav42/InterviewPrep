@@ -1,10 +1,8 @@
 import { test, expect } from '@playwright/test';
 
-const apiBase = process.env.E2E_API_BASE || 'http://127.0.0.1:8002/api';
-
 test('resume review is available below History in the workspace sidebar', async ({ page, request }) => {
   const email = `resume-review-${Date.now()}@example.com`;
-  const register = await request.post(`${apiBase}/auth/register`, {
+  const register = await request.post('/api/auth/register', {
     data: { email, password: 'correct horse battery', full_name: 'Resume Review User' },
   });
   expect(register.status()).toBe(201);

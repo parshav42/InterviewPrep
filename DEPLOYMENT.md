@@ -51,7 +51,7 @@ Production must reject the development JWT secret and wildcard CORS. HSTS is emi
 
 ## Manual voice check
 
-Use Chrome on a laptop with a camera and microphone. Open the root URL, register, verify the email token, upload a valid PDF, create an interview, and enter the live view. Allow both permissions. Confirm the camera preview has a live image, the question is spoken, recognition begins after speech ends, the transcript appears, and two seconds of silence submits the answer and advances the question. End the interview and confirm final feedback renders. Repeat once with camera denied and once with microphone denied; the interview must continue with the corresponding fallback.
+Use Chrome on a laptop with a camera and microphone. Open the root URL, register, verify the email token, upload a valid PDF, create an interview, and enter the live view. Allow both permissions. Confirm the camera preview has a live image, the question is spoken, recognition begins after speech ends, the transcript appears, and three seconds of silence submits the answer and advances the question. End the interview and confirm final feedback renders. Repeat once with camera denied and once with microphone denied to check the corresponding fallback.
 
 ## Rollback
 

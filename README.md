@@ -42,7 +42,7 @@ The API listens on http://127.0.0.1:8002 and the frontend is served by the API i
 - Microphone requests use `getUserMedia({ audio: true, video: false })`.
 - TTS waits for `speechSynthesis` and only starts listening after the utterance ends.
 - STT uses `SpeechRecognition`/`webkitSpeechRecognition` with `continuous` and `interimResults` enabled.
-- Silence detection auto-submits when a non-empty final transcript remains silent for 2.5s.
+- Silence detection auto-submits three seconds after the last recognized speech. Candidates can also submit manually.
 - If TTS or STT is unavailable, text fallback UI is shown without blocking the interview.
 
 Browser speech is the preferred production voice path: the live interview uses the browser's native TTS and STT APIs directly. The authenticated backend `/api/voice/transcribe` and `/api/voice/synthesize` adapters are deterministic local fallbacks for environments that need server-side audio handling; they are not external speech-provider integrations.
@@ -51,10 +51,13 @@ Browser speech is the preferred production voice path: the live interview uses t
 
 ```bash
 cd backend && .venv/bin/pytest -q
-find . -path './backend/.venv' -prune -o -path './node_modules' -prune -o -name '*.js' -print0 | xargs -0 -n1 node --check
+cd ..
+node --test js/useTabTitleAnimation.test.mjs
 npm run e2e
 docker compose -f backend/docker-compose.yml config -q
 ```
+
+The browser suite uses Node.js 20 or newer and a separate local backend with temporary test data.
 
 ## Manual hardware test
 

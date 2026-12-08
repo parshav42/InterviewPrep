@@ -15,7 +15,7 @@ python3 -m venv .venv
 
 OpenAPI is available at `http://127.0.0.1:8002/docs`. Run tests with `.venv/bin/pytest -q`.
 
-For scanned resumes, install Tesseract and its English language data (`tesseract-ocr` and `tesseract-ocr-eng` on Debian/Ubuntu). Set `TESSDATA_PREFIX` to the folder containing `eng.traineddata` if the backend cannot find it. The Docker image includes English OCR data.
+For scanned resumes, install the English Tesseract data (`tesseract-ocr-eng` on Debian/Ubuntu). Set `TESSDATA_PREFIX` in `backend/.env` to the folder containing `eng.traineddata` if the backend cannot find it. The backend also checks `~/.local/share/InterviewPrep/tessdata` or the equivalent under `XDG_DATA_HOME`. The Docker image includes English OCR data.
 
 Serve the frontend locally from the repository root with `python3 -m http.server 5500`; it uses `http://127.0.0.1:8002/api` by default.
 
@@ -25,9 +25,32 @@ Ollama is the default for resume and job analysis, interview questions, answer s
 
 To use Hugging Face, set `LLM_PROVIDER=huggingface` and `HF_TOKEN` in `backend/.env`. `LLM_PROVIDER=mock` is available for tests and demos.
 
+## Interview playbook retrieval
+
+The interview service searches the PDFs in `native_info/` for guidance on openings, question formats, follow-ups, scoring, and final feedback. The search tool runs on the backend and passes up to two page-labeled excerpts to the interviewer. It indexes the playbook PDFs and preset search queries. Candidate resumes and answers stay outside the index.
+
+With Ollama running, install the embedding model and use the CLI from `backend/` in your activated Python environment.
+
+```bash
+ollama pull nomic-embed-text
+python -m app.services.interview_playbook index
+python -m app.services.interview_playbook search scoring
+python -m app.services.interview_playbook search "How should I probe a vague answer?" --limit 2
+```
+
+`native_info/playbook_index.json` stores passages, page numbers, embeddings, and the PDF fingerprints. The app reuses it across restarts and rebuilds it when the PDFs, configured embedding model, or indexing rules change. Built-in interview searches use cached vectors. Free-text CLI searches embed the query with Ollama. Set `PLAYBOOK_DIR` to use a different folder or `PLAYBOOK_RAG_ENABLED=false` to disable retrieval. The interviewer can continue with its standard prompts when the playbook is unavailable.
+
+### Public web search
+
+When the interviewer needs more information about a public technology or role-specific concept, it can request one web lookup. The backend sends a short topic to Wikipedia and Stack Overflow, brings a few excerpts back to the model, and asks it to form an interview question at the selected difficulty. Resume contents and candidate answers stay in the interview prompt. If the lookup or question revision fails, the interviewer uses its original question.
+
+Public search is enabled by default. Set `INTERVIEW_WEB_SEARCH_ENABLED=false` to use local context only, or set `BRAVE_SEARCH_API_KEY` to add Brave's broader web results. The search endpoints are read-only and the application reuses recent results to keep follow-ups responsive.
+
+The first five questions are ready when the interview starts. Ollama prepares the personalized round in the background and answer grading runs after each answer is saved. If the candidate reaches a question before the batch fills that slot, the API serves a ready question for the selected format. The results page waits for grading and the final review.
+
 ## Docker
 
-From the repository root, run `docker compose -f backend/docker-compose.yml up --build`. The API and frontend are available at `http://127.0.0.1:8002`; Postgres is exposed on `5432`. Alembic migrations run inside the backend container before Uvicorn starts. MinIO is optional because the default stack uses private local storage; enable it with `docker compose -f backend/docker-compose.yml --profile storage up --build` only when the MinIO image is available in the registry.
+From the repository root, run `docker compose -f backend/docker-compose.yml up --build`. The API and frontend are available at `http://127.0.0.1:8002` and Postgres is exposed on `5432`. Alembic runs before Uvicorn starts. The default stack keeps uploads in a Docker volume. To use the optional MinIO service, run Compose with `--profile storage`, create the private bucket, and set `STORAGE_ENDPOINT=http://storage:9000` and the matching storage credentials in `backend/.env`.
 
 Compose reads `LLM_PROVIDER` and the provider settings from `backend/.env`. For Ollama, set `OLLAMA_BASE_URL` to an address the backend container can reach.
 
@@ -35,13 +58,13 @@ Compose reads `LLM_PROVIDER` and the provider settings from `backend/.env`. For 
 
 ```bash
 cd backend && .venv/bin/pytest -q
-cd .. && find . -path './backend/.venv' -prune -o -path './node_modules' -prune -o -name '*.js' -print0 | xargs -0 -n1 node --check
+cd ..
 npm install
-npx playwright install chromium
+npx playwright install chromium --only-shell
 npm run e2e
 ```
 
-The Playwright suite launches Chromium with fake camera and microphone flags. Manual hardware verification still requires a browser with camera and microphone permissions: start the frontend and API, register and verify a user, upload a PDF, start an interview, confirm TTS speaks, confirm STT begins after TTS ends, speak a response, and confirm silence submits it. Test camera denial, microphone denial, TTS failure, STT failure, timer expiry, and reload persistence separately.
+Playwright uses Node.js 20 or newer and starts a mock backend with its own temporary database and uploads on port 8010. The suite checks fake camera and microphone input, typed fallback, interview resume and expiry, feedback, practice-data removal, and admin sign-in. A manual device test checks real microphone permissions and speech recognition quality.
 
 ## Production checklist
 
@@ -56,7 +79,7 @@ For PostgreSQL, set `DATABASE_URL` in an ignored `.env` and run `docker compose 
 
 ## Frontend connection
 
-The existing frontend loads `js/api.js`. Set `window.INTERVIEW_API_BASE` before the module loads if the API is not at port 8002. Authenticated users can store the JWT returned by `/api/auth/register` or `/api/auth/login`; the existing resume and interview workflow then uses the REST APIs automatically. Without a token, the tested prototype mock flow remains available.
+The frontend uses the same origin as the API when served by FastAPI. Local static frontend servers on ports 4173 and 5500 use the API on port 8002. You can set `window.INTERVIEW_API_BASE` before the module loads to override the API base. The browser signs in through `/api/auth/register` or `/api/auth/login` and uses the returned token for practice features.
 
 ## Security boundaries
 

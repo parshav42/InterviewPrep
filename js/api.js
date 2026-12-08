@@ -1,7 +1,9 @@
 export const API_BASE_URL = (() => {
-  const host = window.location.hostname;
+  const configured = window.INTERVIEW_API_BASE;
+  if (typeof configured === 'string' && configured.trim()) return configured.trim().replace(/\/+$/, '');
+  const { hostname: host, port } = window.location;
   const isLocal = host === '127.0.0.1' || host === 'localhost';
-  return isLocal ? 'http://127.0.0.1:8002/api' : '/api';
+  return isLocal && ['4173', '5500'].includes(port) ? 'http://127.0.0.1:8002/api' : '/api';
 })();
 
 function apiUrl(path) {

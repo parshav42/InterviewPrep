@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select, update
@@ -131,5 +132,9 @@ def delete_resume(resume_id: UUID, user: Annotated[User, Depends(current_user)],
     resume = db.scalar(select(Resume).where(Resume.id == resume_id, Resume.user_id == user.id, Resume.deleted_at.is_(None)))
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
+    try:
+        PrivateStorage().delete(resume.storage_key)
+    except (OSError, BotoCoreError, ClientError) as exc:
+        raise HTTPException(status_code=503, detail="Could not remove the stored resume. Please try again.") from exc
     resume.deleted_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
     db.commit()

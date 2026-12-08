@@ -1,6 +1,12 @@
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-os.environ["DATABASE_URL"] = "sqlite:///./test_interviewai.db"
+test_workspace = TemporaryDirectory(prefix="interview-backend-tests-")
+test_root = Path(test_workspace.name)
+os.environ["DATABASE_URL"] = f"sqlite:///{test_root / 'test.db'}"
+os.environ["STORAGE_LOCAL_ROOT"] = str(test_root / "uploads")
+os.environ["STORAGE_ENDPOINT"] = ""
 os.environ["JWT_SECRET"] = "test-secret-with-enough-length"
 os.environ["APP_ENV"] = "development"
 os.environ["LLM_PROVIDER"] = "mock"

@@ -1,11 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from uuid import UUID
 
 import fitz
+from docx import Document
 
-from app.schemas.ai import CandidateProfile, QuestionOutput
+from app.db.database import SessionLocal
+from app.db.models.domain import Resume
+from app.schemas.ai import CandidateProfile
 from app.services.llm.base import LLMResult
 from app.services.llm.qwen_provider import LLMProviderError
 from app.services.llm.structured_service import StructuredLLMService
+from app.services.storage_service import PrivateStorage
 
 
 def auth_headers(client, email):
@@ -31,7 +37,11 @@ def test_resume_upload_list_get_delete_and_isolation(client):
     assert client.get("/api/resumes", headers=owner).json()[0]["id"] == resume_id
     assert client.get(f"/api/resumes/{resume_id}", headers=owner).status_code == 200
     assert client.get(f"/api/resumes/{resume_id}", headers=other).status_code == 404
+    with SessionLocal() as db:
+        key = db.get(Resume, UUID(resume_id)).storage_key
+    assert PrivateStorage().exists(key)
     assert client.delete(f"/api/resumes/{resume_id}", headers=owner).status_code == 204
+    assert not PrivateStorage().exists(key)
     assert client.get(f"/api/resumes/{resume_id}", headers=owner).status_code == 404
 
 
@@ -53,6 +63,24 @@ def test_upload_returns_extracted_text(client):
     assert payload["extracted_text"] == "Candidate Python FastAPI experience"
     assert payload["parsed"]["skills"]
     assert payload["parsed"]["summary"]
+
+
+def test_upload_extracts_docx_table_text_in_document_order(client):
+    document = Document()
+    document.add_paragraph("Candidate experience")
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "Platform engineering with PostgreSQL"
+    document.add_paragraph("Training and education")
+    source = BytesIO()
+    document.save(source)
+    headers = auth_headers(client, "table-resume@example.com")
+    response = client.post("/api/resumes/upload", headers=headers, files={
+        "file": ("resume.docx", source.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    })
+    assert response.status_code == 201
+    assert response.json()["extracted_text"].splitlines() == [
+        "Candidate experience", "Platform engineering with PostgreSQL", "Training and education",
+    ]
 
 
 def test_upload_runs_and_saves_friendly_resume_review(client):
@@ -109,11 +137,8 @@ def test_resume_prepares_opening_from_full_text(client, monkeypatch):
         analyzed_text.append(text)
         return CandidateProfile(interview_questions=[question]), LLMResult(text="{}")
 
-    async def generate_opening(self, context, *, interview_type, difficulty):
-        assert interview_type == "Mixed"
-        assert difficulty == "Intermediate"
-        assert question in context
-        return QuestionOutput(question=question, category="Technical", difficulty=difficulty), LLMResult(text="{}")
+    async def generate_opening(self, context, **kwargs):
+        raise AssertionError("The opening should use the saved resume question")
 
     monkeypatch.setattr(StructuredLLMService, "analyze_resume", analyze_resume)
     monkeypatch.setattr(StructuredLLMService, "generate_question", generate_opening)

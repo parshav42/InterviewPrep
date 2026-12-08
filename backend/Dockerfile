@@ -11,6 +11,7 @@ COPY backend/migrations migrations
 COPY backend/alembic.ini .
 COPY index.html admin.html admin.js favicon.svg ./
 COPY css css
+COPY native_info native_info
 # ... existing COPY lines ...
 COPY backend/scripts scripts
 COPY backend/start.sh .

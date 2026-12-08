@@ -1,6 +1,8 @@
 import hashlib
 import hmac
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from app.db.database import SessionLocal
 from app.db.models.domain import Credit, CreditTransaction, PaymentOrder
@@ -11,6 +13,7 @@ class FakeRazorpayOrder:
     def create(self, payload):
         assert payload["amount"] in {4900, 49900}
         assert payload["currency"] == "INR"
+        assert 0 < len(payload["receipt"]) <= 40
         return {"id": "order_test_123"}
 
 
@@ -74,6 +77,28 @@ def test_verify_valid_signature_grants_once(client, monkeypatch):
         assert db.query(CreditTransaction).filter_by(transaction_type="PURCHASE").count() == 1
 
 
+def test_simultaneous_payment_verification_grants_credits_once(client, monkeypatch):
+    monkeypatch.setattr(payments.settings, "razorpay_key_secret", "payment-secret")
+    monkeypatch.setattr(payments, "_client", lambda: FakeRazorpayClient())
+    headers = auth_headers(client)
+    assert client.post("/api/payments/create-order", headers=headers, json={"plan": "pro"}).status_code == 200
+    payload = {"razorpay_order_id": "order_test_123", "razorpay_payment_id": "pay_test_123"}
+    payload["razorpay_signature"] = sign("payment-secret", b"order_test_123|pay_test_123")
+    ready = Barrier(2)
+    fulfill = payments._fulfill_order
+
+    def concurrent_fulfillment(db, order, payment_id):
+        ready.wait(timeout=5)
+        return fulfill(db, order, payment_id)
+
+    monkeypatch.setattr(payments, "_fulfill_order", concurrent_fulfillment)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(lambda _: client.post("/api/payments/verify", headers=headers, json=payload), range(2)))
+    assert all(response.status_code == 200 and response.json()["balance_interviews"] == 15 for response in responses)
+    with SessionLocal() as db:
+        assert db.query(CreditTransaction).filter_by(transaction_type="PURCHASE").count() == 1
+
+
 def test_verify_invalid_signature_returns_400(client, monkeypatch):
     monkeypatch.setattr(payments, "_client", lambda: FakeRazorpayClient())
     headers = auth_headers(client)
@@ -112,3 +137,10 @@ def test_webhook_invalid_signature_returns_400(client, monkeypatch):
 def test_create_order_requires_authentication(client):
     response = client.post("/api/payments/create-order", json={"plan": "starter"})
     assert response.status_code == 401
+
+
+def test_missing_payment_credentials_returns_service_unavailable(client, monkeypatch):
+    monkeypatch.setattr(payments.settings, "razorpay_key_id", "")
+    monkeypatch.setattr(payments.settings, "razorpay_key_secret", "")
+    response = client.post("/api/payments/create-order", headers=auth_headers(client), json={"plan": "starter"})
+    assert response.status_code == 503

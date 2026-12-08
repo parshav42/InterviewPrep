@@ -2,11 +2,12 @@ from pathlib import Path
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import BeforeValidator, field_validator, model_validator
+from pydantic import BeforeValidator, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = BACKEND_ROOT if (BACKEND_ROOT / "index.html").is_file() else BACKEND_ROOT.parent
 
 
 def parse_cors_origins(value: str | list[str]) -> list[str]:
@@ -36,6 +37,7 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     cors_origins: CorsOrigins = ["http://localhost:4173"]
     max_resume_size_bytes: int = 10 * 1024 * 1024
+    tessdata_prefix: str | None = None
     storage_endpoint: str | None = None
     storage_bucket: str = "interviewai-private"
     storage_access_key: str | None = None
@@ -53,6 +55,11 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3:1.7b"
     ollama_num_ctx: int = 4096
+    playbook_rag_enabled: bool = True
+    playbook_dir: Path = PROJECT_ROOT / "native_info"
+    playbook_embed_model: str = "nomic-embed-text"
+    interview_web_search_enabled: bool = True
+    brave_search_api_key: SecretStr | None = None
     hf_token: str | None = None
     hf_base_url: str = "https://router.huggingface.co"
     hf_model: str = "Qwen/Qwen3-4B-Instruct-2507:fastest"

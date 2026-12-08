@@ -1,13 +1,14 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig } from '@playwright/test';
 
-const e2ePort = process.env.E2E_PORT || '8002';
+const e2ePort = process.env.E2E_PORT || '8010';
+const baseURL = `http://127.0.0.1:${e2ePort}`;
 
 export default defineConfig({
   testDir: './e2e',
   timeout: 90_000,
   expect: { timeout: 15_000 },
   use: {
-    baseURL: process.env.E2E_BASE_URL || `http://127.0.0.1:${e2ePort}`,
+    baseURL,
     browserName: 'chromium',
     launchOptions: {
       args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream']
@@ -15,9 +16,11 @@ export default defineConfig({
     permissions: ['camera', 'microphone']
   },
   webServer: {
-    command: `cd backend && LLM_PROVIDER=mock .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port ${e2ePort}`,
-    url: `http://127.0.0.1:${e2ePort}/health`,
-    reuseExistingServer: true,
+    command: 'node e2e/start-server.mjs',
+    env: { E2E_PORT: e2ePort },
+    url: `${baseURL}/health`,
+    reuseExistingServer: false,
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     timeout: 90_000
   },
   reporter: [['list']]
