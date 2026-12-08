@@ -96,6 +96,7 @@ async def llm_health() -> dict[str, str | bool]:
         "huggingface": bool(settings.hf_token),
         "qwen_remote": bool(settings.llm_base_url),
         "verda": bool(settings.verda_inference_api_key and settings.verda_model),
+        "groq": bool(settings.groq_api_key and settings.groq_model),
     }.get(settings.llm_provider, False)
     response = {
         "status": "ok" if healthy else "unavailable",
@@ -103,6 +104,8 @@ async def llm_health() -> dict[str, str | bool]:
     }
     if settings.llm_provider == "verda":
         response["model"] = settings.verda_model
+    elif settings.llm_provider == "groq":
+        response["model"] = settings.groq_model
     return response
 
 

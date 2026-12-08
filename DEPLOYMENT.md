@@ -2,12 +2,12 @@
 
 ## Vercel frontend and Railway backend
 
-Vercel serves the static workspace and admin pages. The browser sends requests and resume uploads directly to the Railway API. Railway runs FastAPI, PostgreSQL, and a private Ollama service for playbook embeddings. FastAPI calls Verda for chat completions. Separate Railway volumes keep uploaded resumes and downloaded embeddings models across redeployments.
+Vercel serves the static workspace and admin pages. The browser sends requests and resume uploads directly to the Railway API. Railway runs FastAPI, PostgreSQL, and a private Ollama service for playbook embeddings. FastAPI calls Groq for chat completions. Separate Railway volumes keep uploaded resumes and downloaded embeddings models across redeployments.
 
 1. Commit and push the deployment files to `main` on GitHub. Use Node.js 22 or newer and run `npm ci` from the repository root to install the Railway SDK. The Vercel build uses a separate static build command.
-2. Create an empty Railway project. From the repository root, run `npx @railway/cli login` and `npx @railway/cli link`, then select that project and its production environment. In **Project Settings → Shared Variables**, set `JWT_SECRET`, `CORS_ORIGINS`, and `VERDA_INFERENCE_API_KEY`. Generate the JWT secret with `openssl rand -hex 32` and enter it on Railway. For the initial backend deploy, use `[]` as the value of `CORS_ORIGINS`.
+2. Create an empty Railway project. From the repository root, run `npx @railway/cli login` and `npx @railway/cli link`, then select that project and its production environment. In **Project Settings → Shared Variables**, set `JWT_SECRET`, `CORS_ORIGINS`, and `GROQ_API_KEY`. Generate the JWT secret with `openssl rand -hex 32` and enter it on Railway. For the initial backend deploy, use `[]` as the value of `CORS_ORIGINS`.
 3. Run `npx @railway/cli config plan` from the repository root. The [Railway configuration](.railway/railway.ts) defines the API, PostgreSQL, private Ollama, and their persistent volumes. Review the plan and apply it with `npx @railway/cli config apply`. The API runs migrations during startup and listens on Railway's `PORT`. The Ollama image downloads `nomic-embed-text` into its model volume on the first start.
-4. In the `api` service's **Settings → Networking → Public Networking**, generate a public Railway domain. Keep `ollama` and PostgreSQL on the private network. Check `https://your-api.up.railway.app/health` and `https://your-api.up.railway.app/health/llm`. The second response should show `"provider":"verda"`, `"model":"deepseek-4-1-flash-1017"` and `"reachable":true`.
+4. In the `api` service's **Settings → Networking → Public Networking**, generate a public Railway domain. Keep `ollama` and PostgreSQL on the private network. Check `https://your-api.up.railway.app/health` and `https://your-api.up.railway.app/health/llm`. The second response should show `"provider":"groq"`, `"model":"openai/gpt-oss-120b"` and `"reachable":true`.
 5. In Vercel, import the GitHub repository with **Other** as the framework preset and the repository root as the root directory. Set `INTERVIEW_API_BASE` to `https://your-api.up.railway.app/api` in the production environment and deploy. [Vercel configuration](vercel.json) builds the public assets into `dist/` and serves the admin page at `/admin`. The API URL is public configuration. Keep database, JWT, and provider credentials on Railway.
 6. Replace `[]` in Railway's shared `CORS_ORIGINS` with the exact production Vercel origin, for example `["https://your-app.vercel.app"]`. Apply the staged changes to Railway. Open the Vercel site and test sign-in, resume upload, and a short interview. Use exact origins for any separate preview deployments.
 
@@ -19,11 +19,11 @@ The Railway API also reads optional Razorpay credentials and the optional Brave 
 
 Use Vercel Pro or Enterprise for a commercial deployment. Railway charges for resource use, and Ollama's compute is a separate workload from the API. Check the applicable plans before provisioning services. [Vercel fair use](https://vercel.com/docs/limits/fair-use-guidelines) · [Railway pricing](https://docs.railway.com/pricing)
 
-## Switch an existing Render backend to Verda
+## Switch an existing Render backend to Groq
 
-1. Enable DeepSeek V4.1 Flash 1017 in your Verda project and create an inference key. [Verda quickstart](https://docs.verda.com/inference/quickstart/)
-2. In **Render → Backend service → Environment**, set `VERDA_INFERENCE_API_KEY` and update `LLM_PROVIDER` to `verda`. Deploy the updated backend build with those settings. The model ID and 2,048 output-token limit are set by default. [Render environment variables](https://render.com/docs/configure-environment-variables)
-3. Open `/health/llm` on the deployed backend and confirm `"reachable":true` for `deepseek-4-1-flash-1017`. This checks that the key can access the model without generating a completion.
+1. Create an API key in the Groq console. [Groq API keys](https://console.groq.com/keys)
+2. In **Render → Backend service → Environment**, set `GROQ_API_KEY` and update `LLM_PROVIDER` to `groq`. Deploy the updated backend build with those settings. Set `GROQ_MODEL` only if you want to select a different Groq model. [Render environment variables](https://render.com/docs/configure-environment-variables)
+3. Open `/health/llm` on the deployed backend and confirm `"reachable":true` for `openai/gpt-oss-120b`. This checks that the configured model appears in the model list for your key.
 
 ## Docker Compose prerequisites
 
@@ -41,8 +41,9 @@ Copy `backend/.env.example` to an ignored `backend/.env` and set placeholders be
 - `DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:5432/DB`
 - `JWT_SECRET=<long-random-secret>`
 - `CORS_ORIGINS=["https://app.example.com"]`
-- `LLM_PROVIDER=verda` and `VERDA_INFERENCE_API_KEY` for the default DeepSeek model
-- `LLM_PROVIDER=ollama|huggingface|qwen_remote|mock` to select an alternate provider
+- `LLM_PROVIDER=groq` and `GROQ_API_KEY` for the default GPT-OSS model
+- `LLM_PROVIDER=verda|ollama|huggingface|qwen_remote|mock` to select an alternate provider
+- `VERDA_INFERENCE_API_KEY` if selecting Verda
 - `OLLAMA_BASE_URL` and `OLLAMA_MODEL` for Ollama. The configured model must be installed on the Ollama server the backend can reach.
 - `HF_TOKEN` for Hugging Face, or `LLM_BASE_URL` and `LLM_API_KEY` as applicable for a remote Qwen gateway
 - `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, and `STORAGE_BUCKET`

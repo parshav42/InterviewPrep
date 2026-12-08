@@ -10,6 +10,7 @@ from app.services.llm.openai_compatible_provider import OpenAICompatibleProvider
 class VerdaProvider(OpenAICompatibleProvider):
     provider_name = "verda"
     requires_api_key = True
+    requires_listed_model = True
 
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None) -> None:
         api_key = settings.verda_inference_api_key
@@ -24,10 +25,3 @@ class VerdaProvider(OpenAICompatibleProvider):
     async def generate(self, messages: list[dict[str, str]], **kwargs: Any) -> LLMResult:
         kwargs.setdefault("reasoning_effort", "none")
         return await super().generate(messages, **kwargs)
-
-    def _model_available(self, response: httpx.Response) -> bool:
-        body = response.json()
-        models = body.get("data") if isinstance(body, dict) else None
-        return isinstance(models, list) and any(
-            isinstance(model, dict) and model.get("id") == self.model for model in models
-        )

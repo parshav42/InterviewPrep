@@ -27,8 +27,8 @@ export default defineRailway(ctx => {
       JWT_SECRET: ctx.shared.JWT_SECRET,
       CORS_ORIGINS: ctx.shared.CORS_ORIGINS,
       STORAGE_LOCAL_ROOT: '/data/uploads',
-      LLM_PROVIDER: 'verda',
-      VERDA_INFERENCE_API_KEY: ctx.shared.VERDA_INFERENCE_API_KEY,
+      LLM_PROVIDER: 'groq',
+      GROQ_API_KEY: ctx.shared.GROQ_API_KEY,
       OLLAMA_BASE_URL: 'http://${{ollama.RAILWAY_PRIVATE_DOMAIN}}:11434',
     },
   });

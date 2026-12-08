@@ -4,6 +4,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.services.llm.base import LLMProvider, LLMResult
+from app.services.llm.groq_provider import GroqProvider
 from app.services.llm.huggingface_provider import HuggingFaceProvider
 from app.services.llm.mock_provider import MockLLMProvider
 from app.services.llm.ollama_provider import OllamaProvider
@@ -32,6 +33,8 @@ class LLMService:
 @lru_cache
 def get_llm_service() -> LLMService:
     settings = get_settings()
+    if settings.llm_provider == "groq":
+        return LLMService(GroqProvider(settings))
     if settings.llm_provider == "verda":
         return LLMService(VerdaProvider(settings))
     if settings.llm_provider == "mock":

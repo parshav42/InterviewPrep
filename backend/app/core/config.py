@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     storage_secret_key: str | None = None
     storage_local_root: str = ".private_uploads"
     llm_api_key: str | None = None
-    llm_provider: str = "verda"
+    llm_provider: str = "groq"
     llm_base_url: str | None = None
     llm_model: str = "Qwen/Qwen3-8B"
     llm_timeout_seconds: float = 120.0
@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.7
     llm_input_cost_per_1m: float = 0.0
     llm_output_cost_per_1m: float = 0.0
+    groq_api_key: SecretStr | None = None
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_max_tokens: int = 4096
     verda_inference_api_key: SecretStr | None = None
     verda_model: str = "deepseek-4-1-flash-1017"
     verda_max_tokens: int = 2048

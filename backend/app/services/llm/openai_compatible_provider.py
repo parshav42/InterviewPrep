@@ -17,6 +17,8 @@ class LLMProviderError(RuntimeError):
 class OpenAICompatibleProvider:
     provider_name: str
     requires_api_key = False
+    requires_listed_model = False
+    completion_token_field = "max_tokens"
 
     def __init__(
         self, settings: Settings, client: httpx.AsyncClient | None, *,
@@ -48,7 +50,7 @@ class OpenAICompatibleProvider:
             "model": self.model,
             "messages": messages,
             "temperature": self.settings.llm_temperature,
-            "max_tokens": self.max_tokens,
+            self.completion_token_field: self.max_tokens,
             **kwargs,
         }
         started = time.perf_counter()
@@ -100,4 +102,10 @@ class OpenAICompatibleProvider:
                 await client.aclose()
 
     def _model_available(self, response: httpx.Response) -> bool:
-        return True
+        if not self.requires_listed_model:
+            return True
+        body = response.json()
+        models = body.get("data") if isinstance(body, dict) else None
+        return isinstance(models, list) and any(
+            isinstance(model, dict) and model.get("id") == self.model for model in models
+        )
