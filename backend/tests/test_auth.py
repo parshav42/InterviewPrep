@@ -1,90 +1,267 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+import json
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pyotp
 import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+from pydantic import SecretStr, ValidationError
+from sqlalchemy import select, update
+
+from app.core.auth_rate_limit import POLICIES
+from app.core.config import Settings, get_settings
+from app.core.security import token_digest, utcnow
+from app.db.database import SessionLocal
+from app.db.models.user import AuthActionToken, AuthRateLimit, User, UserRole, UserSession
+from app.main import app
+from app.services import auth_email, auth_mfa
+from tests.session_helpers import PASSWORD, auth_headers, login_account, register_account, session_headers
 
 
-def test_production_rejects_default_jwt_secret():
-    from pydantic import ValidationError
+@pytest.fixture
+def mailbox(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "auth_email_provider", "resend")
+    monkeypatch.setattr(settings, "auth_public_url", "https://interview.example.com")
+    mail = []
 
-    from app.core.config import Settings
+    def send(email, subject, text):
+        link = urlsplit(next(line for line in text.splitlines() if line.startswith("https://")))
+        assert not link.query
+        mail.append(parse_qs(link.fragment))
 
+    monkeypatch.setattr(auth_email, "send_auth_email", send)
+    return mail
+
+
+def test_production_configuration():
     with pytest.raises(ValidationError, match="JWT_SECRET must be configured in production"):
         Settings(app_env="production", jwt_secret="development-only-change-me")
-
-
-def test_production_rejects_wildcard_cors():
-    from pydantic import ValidationError
-
-    from app.core.config import Settings
-
-    with pytest.raises(ValidationError, match="CORS_ORIGINS must explicitly list production origins"):
+    with pytest.raises(ValidationError, match="CORS_ORIGINS"):
         Settings(app_env="production", jwt_secret="production-secret", cors_origins=["*"])
+    with pytest.raises(ValidationError, match="Production authentication cookies must be Secure"):
+        Settings(app_env="production", jwt_secret="production-secret", auth_cookie_secure=False)
+    with pytest.raises(ValidationError, match="Verify email delivery"):
+        Settings(auth_require_verified_email=True)
+    with pytest.raises(ValidationError, match="before requiring admin MFA"):
+        Settings(auth_require_admin_mfa=True, auth_totp_encryption_key=None)
 
 
-def test_security_headers_are_present(client):
-    headers = client.get("/health").headers
+def test_csp_and_security_headers(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "app_env", "production")
+    response = client.get("/")
+    assert response.status_code == 200 and "InterviewAI" in response.text
+    headers = response.headers
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["x-frame-options"] == "DENY"
     assert headers["referrer-policy"] == "same-origin"
-    assert "default-src 'self'" in headers["content-security-policy"]
+    assert "max-age=31536000" in headers["strict-transport-security"]
+    scripts = next(rule for rule in headers["content-security-policy"].split(";") if "script-src " in rule)
+    assert "'unsafe-inline'" not in scripts and "'unsafe-eval'" not in scripts
+    assert "https://checkout.razorpay.com" in scripts
 
 
-def test_production_security_headers_include_hsts():
-    from app.main import app, settings
-    from fastapi.testclient import TestClient
-    original = settings.app_env
-    settings.app_env = "production"
-    try:
-        assert "max-age=31536000" in TestClient(app).get("/health").headers["strict-transport-security"]
-    finally:
-        settings.app_env = original
+def test_register_login_and_no_enumeration(client):
+    first = register_account(client, "alex@example.com")
+    duplicate = register_account(client, "ALEX@example.com", "different test password")
+    assert first.status_code == duplicate.status_code == 201
+    assert first.json() == duplicate.json() and set(first.json()) == {"message"}
+    assert "set-cookie" not in first.headers and "set-cookie" not in duplicate.headers
+    assert client.get("/api/user/profile").status_code == 401
+    wrong = login_account(client, "alex@example.com", "wrong password")
+    unknown = login_account(client, "missing@example.com", "wrong password")
+    assert wrong.status_code == unknown.status_code == 401 and wrong.json() == unknown.json()
+    invalid = register_account(client, "invalid@example.com", "test-secret")
+    assert invalid.status_code == 422 and "test-secret" not in invalid.text
+    assert login_account(client, "alex@example.com").status_code == 200
+    assert client.get("/api/user/profile").json()["email"] == "alex@example.com"
 
 
-def test_register_and_me(client):
-    response = client.post("/api/auth/register", json={"email": "alex@example.com", "password": "correct horse battery", "full_name": "Alex Kim"})
-    assert response.status_code == 201
-    body = response.json()
-    assert body["user"]["email"] == "alex@example.com"
-    assert body["token_type"] == "bearer"
-    profile = client.get("/api/user/profile", headers={"Authorization": f"Bearer {body['access_token']}"})
-    assert profile.status_code == 200
-    assert profile.json()["id"] == body["user"]["id"]
+def test_secure_cookie_logout_and_csrf(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "app_env", "production")
+    monkeypatch.setattr(get_settings(), "auth_cookie_secure", None)
+    email = "secure@example.com"
+    register_account(client, email)
+    with TestClient(app, base_url="https://testserver") as secure:
+        login = login_account(secure, email)
+        cookie = login.headers["set-cookie"]
+        assert cookie.startswith("__Host-interviewai_session=")
+        assert all(flag in cookie for flag in ("Secure", "HttpOnly", "SameSite=lax", "Path=/"))
+        assert "Domain=" not in cookie
+        assert set(login.json()) == {"user", "csrf_token", "mfa_available", "admin_mfa_required"}
+        headers = session_headers(login)
+        assert secure.get("/api/auth/session").json()["csrf_token"] == login.json()["csrf_token"]
+        assert secure.post("/api/auth/logout").status_code == 403
+        assert secure.post("/api/auth/logout", headers={**headers, "Origin": "https://evil.example"}).status_code == 403
+        assert secure.post("/api/auth/logout", headers={**headers, "X-CSRF-Token": "forged"}).status_code == 403
+        assert secure.post("/api/auth/logout", headers=headers).status_code == 204
+        assert secure.get("/api/user/profile", headers=headers).status_code == 401
+        assert not secure.cookies
+    assert client.post("/api/auth/login", headers={"Origin": "https://evil.example"}, json={"email": email, "password": PASSWORD}).status_code == 403
 
 
-def test_root_serves_frontend(client):
-    response = client.get("/")
-    assert response.status_code == 200
-    assert "InterviewAI" in response.text
-
-
-def test_login_rejects_wrong_password(client):
-    client.post("/api/auth/register", json={"email": "alex@example.com", "password": "correct horse battery", "full_name": "Alex Kim"})
-    response = client.post("/api/auth/login", json={"email": "alex@example.com", "password": "wrong password"})
-    assert response.status_code == 401
-
-
-def test_duplicate_email_is_rejected(client):
-    payload = {"email": "alex@example.com", "password": "correct horse battery", "full_name": "Alex Kim"}
-    assert client.post("/api/auth/register", json=payload).status_code == 201
-    assert client.post("/api/auth/register", json=payload).status_code == 409
-
-
-def test_logout_revokes_session(client):
-    response = client.post("/api/auth/register", json={"email": "alex@example.com", "password": "correct horse battery", "full_name": "Alex Kim"})
-    token = response.json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}"}
-    assert client.get("/api/user/profile", headers=headers).status_code == 200
-    assert client.post("/api/auth/logout", headers=headers).status_code == 204
+def test_expired_sessions_and_old_bearer_tokens(client):
+    headers = auth_headers(client, "expired@example.com")
+    with SessionLocal() as db:
+        db.execute(update(UserSession).values(expires_at=utcnow() - timedelta(seconds=1)))
+        db.commit()
     assert client.get("/api/user/profile", headers=headers).status_code == 401
+    assert client.get("/api/user/profile", headers={"Authorization": "Bearer obsolete-session"}).status_code == 401
 
 
-def test_email_verification(client):
-    response = client.post("/api/auth/register", json={"email": "verify@example.com", "password": "correct horse battery", "full_name": "Verify User"})
-    from app.core.security import create_email_verification_token
-    from app.db.database import SessionLocal
-    from app.db.models.user import User
+def test_verification_resend_expiry_and_reuse(client, mailbox):
+    email = "verify@example.com"
+    registered = register_account(client, email)
+    old_token = mailbox[-1]["verify-email"][0]
+    assert old_token not in registered.text
     with SessionLocal() as db:
-        user = db.query(User).filter(User.email == "verify@example.com").one()
-        assert user.email_verified is False
-        token = create_email_verification_token(str(user.id))
-    assert client.post("/api/auth/verify-email", params={"token": token}).json() == {"status": "verified"}
+        db.get(AuthActionToken, token_digest(old_token)).expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+    assert client.post("/api/auth/verify-email", json={"token": old_token, "password": PASSWORD}).status_code == 400
+    resend = client.post("/api/auth/resend-verification", json={"email": email})
+    unknown = client.post("/api/auth/resend-verification", json={"email": "unknown@example.com"})
+    assert resend.status_code == unknown.status_code == 202 and resend.json() == unknown.json()
+    token = mailbox[-1]["verify-email"][0]
+    assert len(mailbox) == 2 and token != old_token
+    assert client.post("/api/auth/verify-email", json={"token": token, "password": "wrong"}).status_code == 400
+    assert client.post("/api/auth/verify-email", json={"token": token, "password": PASSWORD}).json() == {"status": "verified"}
+    assert client.post("/api/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 400
+    assert login_account(client, email).json()["user"]["email_verified"]
+
+
+def test_resend_adapter_sends_auth_email(monkeypatch, caplog):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "resend_api_key", SecretStr("mock-resend-key"))
+    monkeypatch.setattr(settings, "auth_email_from", "InterviewAI <accounts@example.com>")
+    original_client = httpx.Client
+
+    def provider(request):
+        assert str(request.url) == "https://api.resend.com/emails"
+        assert request.headers["authorization"] == "Bearer mock-resend-key"
+        assert json.loads(request.content) == {
+            "from": "InterviewAI <accounts@example.com>",
+            "to": ["recipient@example.com"],
+            "subject": "Account email",
+            "text": "Mock one-time link",
+        }
+        return httpx.Response(200, json={"id": "mock-message"})
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(provider), **kwargs))
+    auth_email.send_auth_email("recipient@example.com", "Account email", "Mock one-time link")
+    assert "mock-resend-key" not in caplog.text and "Mock one-time link" not in caplog.text
+
+
+def test_email_enforcement_rollout_preserves_existing_access(client, mailbox, monkeypatch):
+    email = "legacy@example.com"
+    register_account(client, email)
     with SessionLocal() as db:
-        assert db.query(User).filter(User.email == "verify@example.com").one().email_verified is True
+        db.scalar(select(User).where(User.email == email)).legacy_email_access = True
+        db.commit()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "auth_email_delivery_tested", True)
+    monkeypatch.setattr(settings, "auth_require_verified_email", True)
+    register_account(client, "new@example.com")
+    assert login_account(client, "new@example.com").status_code == 403
+    assert login_account(client, email).status_code == 200
+    monkeypatch.setattr(settings, "auth_require_existing_email_verification", True)
+    assert login_account(client, email).status_code == 403
+    assert client.get("/api/user/profile").status_code == 403
+
+
+@pytest.mark.parametrize(("action", "route", "payload"), [
+    ("login", "login", {"email": "target@example.com", "password": PASSWORD}),
+    ("register", "register", {"email": "target@example.com", "password": PASSWORD, "full_name": "Test User"}),
+    ("resend", "resend-verification", {"email": "target@example.com"}),
+    ("forgot", "forgot-password", {"email": "target@example.com"}),
+    ("reset", "reset-password", {"token": "a" * 43, "password": PASSWORD}),
+])
+def test_rate_limit_persistence_and_retry_after(client, monkeypatch, action, route, payload):
+    monkeypatch.setitem(POLICIES, action, (600, 10, 2))
+    for _ in range(2):
+        assert client.post(f"/api/auth/{route}", json=payload).status_code != 429
+    blocked = client.post(f"/api/auth/{route}", json=payload)
+    assert blocked.status_code == 429 and 1 <= int(blocked.headers["retry-after"]) <= 600
+    with SessionLocal() as db:
+        limits = db.scalars(select(AuthRateLimit)).all()
+        assert len(limits) == 2 and all(len(row.bucket) == 64 for row in limits)
+        db.execute(update(AuthRateLimit).values(expires_at=utcnow() - timedelta(seconds=1)))
+        db.commit()
+    assert client.post(f"/api/auth/{route}", json=payload).status_code != 429
+
+
+def test_password_reset_revokes_both_sessions(client, mailbox):
+    email = "recover@example.com"
+    register_account(client, email)
+    assert client.post("/api/auth/forgot-password", json={"email": email}).status_code == 202
+    assert len(mailbox) == 1
+    verify = mailbox[-1]["verify-email"][0]
+    assert client.post("/api/auth/verify-email", json={"token": verify, "password": PASSWORD}).status_code == 200
+    old_sessions = [session_headers(login_account(client, email)) for _ in range(2)]
+    known = client.post("/api/auth/forgot-password", json={"email": email})
+    unknown = client.post("/api/auth/forgot-password", json={"email": "missing@example.com"})
+    assert known.status_code == unknown.status_code == 202 and known.json() == unknown.json()
+    replacement = "different test passphrase"
+    expired = mailbox[-1]["reset-password"][0]
+    with SessionLocal() as db:
+        db.get(AuthActionToken, token_digest(expired)).expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+    assert client.post("/api/auth/reset-password", json={"token": expired, "password": replacement}).status_code == 400
+    assert client.post("/api/auth/forgot-password", json={"email": email}).status_code == 202
+    token = mailbox[-1]["reset-password"][0]
+    reset = {"token": token, "password": replacement}
+
+    def submit_reset(_):
+        with TestClient(app) as browser:
+            return browser.post("/api/auth/reset-password", json=reset).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert sorted(workers.map(submit_reset, range(2))) == [200, 400]
+    assert client.post("/api/auth/reset-password", json=reset).status_code == 400
+    for headers in old_sessions:
+        assert client.get("/api/user/profile", headers=headers).status_code == 401
+    assert login_account(client, email).status_code == 401
+    assert login_account(client, email, replacement).status_code == 200
+
+
+def test_admin_authorization_mfa_enrollment_and_replay(client, monkeypatch):
+    member = auth_headers(client, "member@example.com")
+    assert client.get("/api/admin/dashboard", headers=member).status_code == 403
+    email = "staff@example.com"
+    register_account(client, email)
+    with SessionLocal() as db:
+        db.scalar(select(User).where(User.email == email)).role = UserRole.ADMIN
+        db.commit()
+    monkeypatch.setattr(get_settings(), "auth_totp_encryption_key", SecretStr(Fernet.generate_key().decode()))
+    monkeypatch.setattr(get_settings(), "auth_require_admin_mfa", True)
+    original = session_headers(login_account(client, email))
+    assert client.get("/api/admin/dashboard", headers=original).status_code == 403
+    setup = client.post("/api/auth/mfa/setup", headers=original, json={"password": PASSWORD})
+    secret = setup.json()["secret"]
+    now = utcnow()
+    monkeypatch.setattr(auth_mfa, "utcnow", lambda: now)
+    generator = pyotp.TOTP(secret)
+    confirmed = client.post("/api/auth/mfa/confirm", headers=original, json={"code": generator.at(now)})
+    assert client.get("/api/admin/dashboard", headers=original).status_code == 401
+    assert client.get("/api/admin/dashboard", headers=session_headers(confirmed)).status_code == 200
+    assert login_account(client, email).status_code == 403
+    assert login_account(client, email, code=generator.at(now)).status_code == 401
+    later = now + timedelta(seconds=30)
+    monkeypatch.setattr(auth_mfa, "utcnow", lambda: later)
+    logged_in = login_account(client, email, code=generator.at(later))
+    assert logged_in.status_code == 200
+    assert login_account(client, email, code=generator.at(later)).status_code == 401
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == email))
+        assert user.totp_secret != secret and user.totp_pending_secret is None
+    latest = later + timedelta(seconds=30)
+    monkeypatch.setattr(auth_mfa, "utcnow", lambda: latest)
+    disable = {"password": PASSWORD, "code": generator.at(latest)}
+    current = session_headers(logged_in)
+    assert client.post("/api/auth/mfa/disable", headers=current, json=disable).status_code == 403
+    monkeypatch.setattr(get_settings(), "auth_require_admin_mfa", False)
+    assert client.post("/api/auth/mfa/disable", headers=current, json=disable).status_code == 200
+    assert client.get("/api/admin/dashboard", headers=current).status_code == 401
+    assert login_account(client, email).status_code == 200

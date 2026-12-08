@@ -5,7 +5,7 @@ export const API_BASE_URL = (() => {
   if (typeof configured === 'string' && configured.trim()) return configured.trim().replace(/\/+$/, '');
   const { hostname: host, port } = window.location;
   const isLocal = host === '127.0.0.1' || host === 'localhost';
-  return isLocal && ['4173', '5500'].includes(port) ? 'http://127.0.0.1:8002/api' : '/api';
+  return isLocal && ['4173', '5500'].includes(port) ? `http://${host}:8002/api` : '/api';
 })();
 
 function apiUrl(path) {
@@ -13,9 +13,23 @@ function apiUrl(path) {
   return `${API_BASE_URL}${normalizedPath.startsWith('/') ? normalizedPath : `/${normalizedPath}`}`;
 }
 
-export function setAuthToken(token) { localStorage.setItem('interviewai_access_token', token); }
-export function clearAuthToken() { localStorage.removeItem('interviewai_access_token'); }
-export function getAuthToken() { return localStorage.getItem('interviewai_access_token'); }
+// Remove the old browser credential during the cookie cutover.
+try { window.localStorage.removeItem('interviewai_access_token'); } catch {}
+
+let csrfToken;
+let sessionMarker;
+export function getSessionMarker() { return sessionMarker; }
+
+function saveSession(session) {
+  csrfToken = session.csrf_token;
+  sessionMarker = Symbol('session');
+  return session;
+}
+
+function clearSession() {
+  csrfToken = undefined;
+  sessionMarker = undefined;
+}
 
 function validationMessage(item) {
   if (typeof item === 'string') return item;
@@ -35,21 +49,24 @@ export function normalizeApiError(error, fallback = 'Something went wrong. Pleas
   return fallback;
 }
 
-async function apiResponse(path, options = {}) {
+export async function apiResponse(path, options = {}) {
   const headers = new Headers(options.headers || {});
-  if (!(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
-  const token = getAuthToken();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
+  const method = options.method || 'GET';
+  if (csrfToken && !['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', csrfToken);
+  const startedWith = sessionMarker;
   const response = await fetch(apiUrl(path), { ...options, headers, credentials: 'include' });
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    if (response.status === 401) clearAuthToken();
-    const message = response.status === 409 && detail?.detail?.toLowerCase().includes('email')
-      ? 'This email is already registered. Please sign in.'
-      : normalizeApiError(detail, `Request failed with status ${response.status}`);
-    const error = new Error(message);
+    if (startedWith && startedWith === sessionMarker && !path.startsWith('/api/auth/')
+        && (response.status === 401 || detail?.detail === 'Verify your email to continue')) {
+      clearSession();
+      window.dispatchEvent(new Event('interviewai:session-expired'));
+    }
+    const error = new Error(normalizeApiError(detail, `Request failed with status ${response.status}`));
     error.status = response.status;
     error.detail = detail?.detail;
+    error.retryAfter = response.headers.get('Retry-After');
     throw error;
   }
   return response;
@@ -75,11 +92,22 @@ export const voiceApi = {
   },
 };
 
+function authPost(action, payload) {
+  return api(`/api/auth/${action}`, { method: 'POST', body: payload ? JSON.stringify(payload) : undefined });
+}
+
 export const authApi = {
-  register: async payload => { const result = await api('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }); setAuthToken(result.access_token); return result; },
-  login: async payload => { const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }); setAuthToken(result.access_token); return result; },
-  me: () => api('/api/user/profile'),
-  logout: async () => { try { await api('/api/auth/logout', { method: 'POST' }); } finally { clearAuthToken(); } }
+  register: payload => authPost('register', payload),
+  login: async payload => saveSession(await authPost('login', payload)),
+  session: async () => saveSession(await api('/api/auth/session')),
+  logout: async () => { await authPost('logout'); clearSession(); },
+  resend: email => authPost('resend-verification', { email }),
+  verify: (token, password) => authPost('verify-email', { token, password }),
+  forgot: email => authPost('forgot-password', { email }),
+  reset: async payload => { await authPost('reset-password', payload); clearSession(); },
+  setupMfa: password => authPost('mfa/setup', { password }),
+  confirmMfa: async code => saveSession(await authPost('mfa/confirm', { code })),
+  disableMfa: async payload => saveSession(await authPost('mfa/disable', payload)),
 };
 
 export const userApi = {

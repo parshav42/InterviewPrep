@@ -65,8 +65,7 @@ See [docs/MANUAL_VOICE_TEST.md](docs/MANUAL_VOICE_TEST.md) for full Chrome-on-de
 
 ## Production notes
 
-- Keep secrets in a local `.env` file only; do not commit it.
-- Set a real `JWT_SECRET` and explicit `CORS_ORIGINS` when `APP_ENV=production`.
-- Do not rely on `development-only-change-me` values in production.
-- Rate limiting is process-local in development; a shared store such as Redis is required for multi-instance deployments.
+- Store credentials in the deployment secret settings or an ignored local `.env`.
+- Accounts use database-backed sessions and rate limits. The [authentication rollout](DEPLOYMENT.md#authentication-rollout) covers the one-time sign-in after migration, staging email checks, and administrator MFA enrollment.
+- Sign in to **Settings → Account security** to resend verification or set up an authenticator when enabled. **Forgot password** on the sign-in page sends a recovery link to the verified address.
 

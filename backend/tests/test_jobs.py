@@ -1,4 +1,4 @@
-from tests.test_resumes import auth_headers
+from tests.session_helpers import auth_headers
 
 
 def test_create_job_empty_title_returns_422(client):

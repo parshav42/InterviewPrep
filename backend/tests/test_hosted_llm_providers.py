@@ -13,7 +13,7 @@ from app.services.llm.groq_provider import GroqProvider
 from app.services.llm.mock_provider import MockLLMProvider
 from app.services.llm.openai_compatible_provider import LLMProviderError
 from app.services.llm.verda_provider import VerdaProvider
-from tests.test_interviews import auth_headers
+from tests.session_helpers import auth_headers
 from tests.test_resumes import pdf_bytes
 
 

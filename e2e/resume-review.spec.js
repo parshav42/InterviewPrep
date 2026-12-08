@@ -1,14 +1,13 @@
-import { test, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { loginSession, password, test } from './session-helpers.js';
 
 test('resume review is available below History in the workspace sidebar', async ({ page, request }) => {
   const email = `resume-review-${Date.now()}@example.com`;
   const register = await request.post('/api/auth/register', {
-    data: { email, password: 'correct horse battery', full_name: 'Resume Review User' },
+    data: { email, password, full_name: 'Resume Review User' },
   });
   expect(register.status()).toBe(201);
-  const { access_token: accessToken } = await register.json();
-
-  await page.addInitScript(token => localStorage.setItem('interviewai_access_token', token), accessToken);
+  await loginSession(page.request, email);
   await page.goto('/');
   await expect(page.locator('.navigation')).toBeVisible();
 

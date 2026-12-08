@@ -1,9 +1,11 @@
 from pathlib import Path
 from functools import lru_cache
 import os
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BeforeValidator, SecretStr, field_validator, model_validator
+from cryptography.fernet import Fernet
+from pydantic import BeforeValidator, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -36,8 +38,18 @@ class Settings(BaseSettings):
     app_env: str = "development"
     database_url: str = "sqlite:///./interviewai.db"
     jwt_secret: str = "development-only-change-me"
-    jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60
+    auth_session_ttl_minutes: int = Field(default=60, ge=1, le=1440)
+    auth_cookie_secure: bool | None = None
+    auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    auth_email_provider: Literal["disabled", "resend"] = "disabled"
+    auth_email_from: str = ""
+    auth_public_url: str = ""
+    resend_api_key: SecretStr | None = None
+    auth_email_delivery_tested: bool = False
+    auth_require_verified_email: bool = False
+    auth_require_existing_email_verification: bool = False
+    auth_totp_encryption_key: SecretStr | None = None
+    auth_require_admin_mfa: bool = False
     cors_origins: CorsOrigins = ["http://localhost:4173"]
     max_resume_size_bytes: int = 10 * 1024 * 1024
     tessdata_prefix: str | None = None
@@ -84,7 +96,13 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
 
-    model_config = SettingsConfigDict(env_file=BACKEND_ROOT / ".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True,
+    )
+
+    @property
+    def secure_auth_cookies(self) -> bool:
+        return self.app_env == "production" if self.auth_cookie_secure is None else self.auth_cookie_secure
 
     @model_validator(mode="after")
     @classmethod
@@ -93,6 +111,34 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must be configured in production")
         if settings.app_env == "production" and "*" in settings.cors_origins:
             raise ValueError("CORS_ORIGINS must explicitly list production origins")
+        if settings.app_env == "production" and not settings.secure_auth_cookies:
+            raise ValueError("Production authentication cookies must be Secure")
+        if settings.auth_cookie_samesite == "none" and (
+            not settings.secure_auth_cookies or not settings.cors_origins or "*" in settings.cors_origins
+        ):
+            raise ValueError("Cross-site cookies require Secure cookies and explicit CORS origins")
+        if settings.auth_email_provider == "resend":
+            public_url = urlsplit(settings.auth_public_url)
+            allowed_schemes = {"https"} if settings.app_env == "production" else {"http", "https"}
+            if (
+                not settings.resend_api_key or not settings.auth_email_from.strip() or not public_url.hostname
+                or public_url.scheme not in allowed_schemes or public_url.username or public_url.password
+                or public_url.query or public_url.fragment
+            ):
+                raise ValueError("Configure RESEND_API_KEY, AUTH_EMAIL_FROM, and a trusted AUTH_PUBLIC_URL")
+        if settings.auth_require_verified_email and (
+            settings.auth_email_provider == "disabled" or not settings.auth_email_delivery_tested
+        ):
+            raise ValueError("Verify email delivery before requiring verified addresses")
+        if settings.auth_require_existing_email_verification and not settings.auth_require_verified_email:
+            raise ValueError("Enable new-account email verification before enforcing it for existing accounts")
+        if settings.auth_totp_encryption_key:
+            try:
+                Fernet(settings.auth_totp_encryption_key.get_secret_value())
+            except ValueError as error:
+                raise ValueError("AUTH_TOTP_ENCRYPTION_KEY must be a valid Fernet key") from error
+        if settings.auth_require_admin_mfa and not settings.auth_totp_encryption_key:
+            raise ValueError("Configure AUTH_TOTP_ENCRYPTION_KEY before requiring admin MFA")
         return settings
 
     @field_validator("cors_origins", mode="before")

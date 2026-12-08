@@ -1,6 +1,6 @@
-import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-9';
+import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-12';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-9';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-12';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -32,7 +32,7 @@ const icons = {
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6Z"/><path d="m9 12 2 2 4-4"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6 6 12 12M6 18 18 6"/></svg>',
 };
-const state = { view: window.location.hash === '#login' || !getAuthToken() ? 'auth' : 'dashboard', authMode: 'login', user: null, creditBalance: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', type: 'Mixed Interview', difficulty: 'Intermediate', duration: '30 min', timer: 1722, question: 1, recording: false, cameraStatus: 'CAMERA_OFF', microphoneStatus: 'MIC_OFF', speaker: true, interviewState: 'IDLE', mediaStream: null, microphoneStream: null, speechRecognition: null, textToSpeech: null, transcript: '', interimTranscript: '', answerStartedAt: 0, silenceTimer: null, processingAnswer: false, isSubmitting: false, voiceInitialized: false, sttFallback: false };
+const state = { view: 'auth', authMode: 'login', user: null, creditBalance: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', type: 'Mixed Interview', difficulty: 'Intermediate', duration: '30 min', timer: 1722, question: 1, recording: false, cameraStatus: 'CAMERA_OFF', microphoneStatus: 'MIC_OFF', speaker: true, interviewState: 'IDLE', mediaStream: null, microphoneStream: null, speechRecognition: null, textToSpeech: null, transcript: '', interimTranscript: '', answerStartedAt: 0, silenceTimer: null, processingAnswer: false, isSubmitting: false, voiceInitialized: false, sttFallback: false };
 
 function openDialog(id, title, body, actions) {
   const existing = document.getElementById(id);
@@ -113,14 +113,15 @@ function workspaceHeader() {
     <div class="topbar-actions">${creditsMarkup()}</div>
   </header>`;
 }
-function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interimTranscript: '', feedback: null, interviewState: 'IDLE' }); }
+function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', authMode: 'login', authSession: null, authMessage: '', emailActionToken: null, user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interimTranscript: '', feedback: null, interviewState: 'IDLE' }); }
 async function logout() {
-  try { await authApi.logout(); }
-  catch { showToast('Signed out on this device.'); }
-  finally {
+  try {
+    await authApi.logout();
     resetUserState();
     window.history.replaceState({}, '', '#login');
     render();
+  } catch (error) {
+    showToast('Could not sign out', normalizeApiError(error));
   }
 }
 async function refreshCredits() {
@@ -137,9 +138,36 @@ async function refreshCredits() {
     console.error('refreshCredits failed', error);
   }
 }
+let checkoutScript;
+function loadCheckout() {
+  if (typeof window.Razorpay === 'function') return Promise.resolve();
+  if (!checkoutScript) {
+    checkoutScript = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      const fail = () => {
+        clearTimeout(timeout);
+        script.remove();
+        reject(new Error('Payment checkout is unavailable. Try again shortly.'));
+      };
+      const timeout = setTimeout(fail, 15000);
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.onload = () => {
+        clearTimeout(timeout);
+        if (typeof window.Razorpay === 'function') resolve();
+        else fail();
+      };
+      script.onerror = fail;
+      document.head.append(script);
+    }).catch(error => {
+      checkoutScript = null;
+      throw error;
+    });
+  }
+  return checkoutScript;
+}
 async function purchasePlan(plan) {
   try {
-    if (typeof window.Razorpay !== 'function') throw new Error('Payment checkout is unavailable. Please refresh and try again.');
+    await loadCheckout();
     const response = await paymentApi.createOrder(plan);
     const checkout = new window.Razorpay({
       key: response.key_id,
@@ -236,15 +264,15 @@ function saveResumeReview(updated) {
 }
 async function retryResumeReview(button) {
   const id = button.closest('#resume-review').dataset.resumeId;
-  const token = getAuthToken();
+  const token = getSessionMarker();
   button.disabled = true;
   try {
     const updated = await resumeApi.review(id);
-    if (token !== getAuthToken()) return;
+    if (token !== getSessionMarker()) return;
     saveResumeReview(updated);
     watchResumeReview(id);
   } catch (error) {
-    if (token === getAuthToken()) showToast('Could not retry resume review', normalizeApiError(error));
+    if (token === getSessionMarker()) showToast('Could not retry resume review', normalizeApiError(error));
   } finally {
     button.disabled = false;
   }
@@ -256,11 +284,11 @@ async function watchResumeReview(resumeId) {
   if (initialProfile.resume_review_status !== 'processing') return;
 
   resumeReviewPolls.add(resumeId);
-  const token = getAuthToken();
+  const token = getSessionMarker();
   try {
     for (let attempt = 0; attempt < 120; attempt += 1) {
       await new Promise(resolve => window.setTimeout(resolve, 3000));
-      if (token !== getAuthToken() || !currentReviewPanel(resumeId)) return;
+      if (token !== getSessionMarker() || !currentReviewPanel(resumeId)) return;
       let updated;
       try {
         updated = await resumeApi.get(resumeId);
@@ -268,7 +296,7 @@ async function watchResumeReview(resumeId) {
         if (error instanceof TypeError || error.status === 429 || error.status >= 500) continue;
         throw error;
       }
-      if (token !== getAuthToken()) return;
+      if (token !== getSessionMarker()) return;
       saveResumeReview(updated);
       const review = updated.parsed_profile_json || updated.parsed || {};
       if (review.resume_review_status !== 'processing') return;
@@ -277,7 +305,7 @@ async function watchResumeReview(resumeId) {
     if (status) status.textContent = 'This review is taking longer than usual. Reopen this page to check again.';
   } catch (error) {
     const status = currentReviewPanel(resumeId)?.querySelector('[role="status"]');
-    if (status && token === getAuthToken()) {
+    if (status && token === getSessionMarker()) {
       status.textContent = normalizeApiError(error, 'Could not load your resume review. Reopen this page to try again.');
     }
   } finally {
@@ -323,10 +351,10 @@ function editTargetRole() {
     }
     submit.disabled = true;
     error.textContent = '';
-    const token = getAuthToken();
+    const token = getSessionMarker();
     try {
       const user = await userApi.saveTargetRole(role);
-      if (token !== getAuthToken()) return;
+      if (token !== getSessionMarker()) return;
       if (state.user?.target_role !== user.target_role) state.jobDescription = '';
       state.user = user;
       if (dialog.open) dialog.close();
@@ -390,12 +418,12 @@ function resume() {
 
 async function showResumeText(selected) {
   const content = document.querySelector('#resume-text-content');
-  const token = getAuthToken();
+  const token = getSessionMarker();
   if (selected.extracted_text === undefined) {
     content.textContent = 'Loading extracted text…';
     try {
       selected = await resumeApi.get(selected.id);
-      if (!content.isConnected || token !== getAuthToken()) return;
+      if (!content.isConnected || token !== getSessionMarker()) return;
       state.resume = selected;
     } catch (error) {
       if (content.isConnected) content.textContent = normalizeApiError(error, 'Could not load the extracted text.');
@@ -463,7 +491,18 @@ function setup() {
     <div class="aside-note">${icon('keyboard')} <span>Answer by speaking. A code editor opens for coding questions, and typing is available if your microphone is unavailable.</span></div>`));
 }
 function auth() {
-  const registering = state.authMode === 'register';
+  const mode = state.authMode;
+  const form = {
+    login: ['Welcome back', 'Sign in to continue your interview practice.', 'Sign in'],
+    register: ['Create your account', 'Set up your InterviewAI workspace.', 'Create account'],
+    resend: ['Verify your email', 'Request a fresh verification link.', 'Send verification email'],
+    forgot: ['Forgot your password?', 'Request a link to choose a new password.', 'Send reset link'],
+    verify: ['Verify your email', 'Enter your account password to confirm this address.', 'Verify email'],
+    reset: ['Choose a new password', 'Use at least 12 characters.', 'Reset password'],
+  }[mode];
+  const collectingEmail = ['login', 'register', 'resend', 'forgot'].includes(mode);
+  const collectingPassword = ['login', 'register', 'reset', 'verify'].includes(mode);
+  const newPassword = ['register', 'reset'].includes(mode);
   shell(`<main class="auth-layout">
     <section class="auth-visual">
       ${brand(false, true)}
@@ -475,23 +514,24 @@ function auth() {
     </section>
     <section class="auth-pane">
       <form class="auth-form" id="auth-form">
-        <header>
-          <h1>${registering ? 'Create your account' : 'Welcome back'}</h1>
-          <p class="subtle">${registering ? 'Set up your InterviewAI workspace.' : 'Sign in to continue your interview practice.'}</p>
-        </header>
-        ${registering ? '<div class="field"><label for="auth-name">Full name</label><input id="auth-name" name="name" autocomplete="name" placeholder="Your full name" required></div>' : ''}
-        <div class="field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" required></div>
-        <div class="field"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}" placeholder="Enter your password" required></div>
+        <header><h1>${form[0]}</h1><p class="subtle">${form[1]}</p></header>
+        ${mode === 'register' ? '<div class="field"><label for="auth-name">Full name</label><input id="auth-name" name="name" autocomplete="name" maxlength="160" required></div>' : ''}
+        ${collectingEmail ? '<div class="field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" required></div>' : ''}
+        ${collectingPassword ? `<div class="field"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" autocomplete="${newPassword ? 'new-password' : 'current-password'}" minlength="${newPassword ? 12 : 1}" maxlength="128" required></div>` : ''}
+        ${mode === 'login' ? '<div class="field" id="auth-mfa-field" hidden><label for="auth-code">Authenticator code</label><input id="auth-code" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></div>' : ''}
         <p id="auth-error" class="form-error" role="alert"></p>
-        <button class="btn btn-primary" id="auth-submit" type="submit">${registering ? 'Create account' : 'Sign in'} ${icon('arrow')}</button>
-        <p class="auth-switch">${registering ? 'Already have an account?' : 'New to InterviewAI?'} <button class="text-button" id="auth-switch" type="button">${registering ? 'Sign in' : 'Create an account'}</button></p>
+        <p id="auth-message" class="subtle" role="status">${escapeHtml(state.authMessage || '')}</p>
+        <button class="btn btn-primary" id="auth-submit" type="submit">${form[2]} ${icon('arrow')}</button>
+        <p class="auth-switch">
+          ${mode === 'login' ? '<button class="text-button" data-auth-mode="register" type="button">Create an account</button>' : '<button class="text-button" data-auth-mode="login" type="button">Back to sign in</button>'}
+          ${mode === 'login' || mode === 'reset' ? '<button class="text-button" data-auth-mode="forgot" type="button">Forgot password?</button>' : ''}
+          ${['login', 'register', 'verify'].includes(mode) ? '<button class="text-button" data-auth-mode="resend" type="button">Resend verification</button>' : ''}
+        </p>
       </form>
     </section>
   </main>`, true);
 }
 
-// Email verification UI disabled — re-enable later. Backend support retained.
-function verification() { shell(`<main class="page"><section class="card form-card auth-card"><p class="eyebrow">Almost there</p><h1>Verify your email</h1><p class="subtle">Enter the verification token from your email to activate your account.</p><div class="field"><label for="verification-token">Verification token</label><input id="verification-token" type="text" value="${state.verificationToken}" placeholder="Paste your token"></div><button class="btn btn-primary" id="verify-submit" style="width:100%">Verify email</button><p id="verification-error" class="subtle" role="alert" style="margin:14px 0 0"></p></section></main>`, true); }
 function feedbackList(title, glyph, tone, entries, empty) {
   return `<section class="card panel feedback-panel">
     <div class="panel-heading"><span class="tile-icon ${tone}">${icon(glyph)}</span><h2>${title}</h2></div>
@@ -955,7 +995,7 @@ async function initializeRealtimeInterview() {
   state.recordedSpeech = new RecordedSpeechProvider();
   state.preferRecording = !state.speechRecognition.available;
   state.textToSpeech = new BrowserTextToSpeechProvider();
-  if (!state.interviewId || !getAuthToken()) { setRealtimeState('IDLE', 'Sign in to start the real interview.'); return; }
+  if (!state.interviewId || !getSessionMarker()) { setRealtimeState('IDLE', 'Sign in to start the real interview.'); return; }
   try {
     await ensureInterviewStarted();
     if (state.view === 'interview' && !document.querySelector('#user-video')) render();
@@ -1353,23 +1393,81 @@ function accountProfile() {
       </div>
       <div class="profile-row"><span class="tile-icon">${icon('spark')}</span><div><strong>Interview credits</strong><small>${creditsText}</small></div><button class="btn btn-secondary" type="button" data-buy>View plans</button></div>
     </section>
+    <section class="card panel">
+      <h2>Account security</h2>
+      <div class="profile-row">
+        <span class="tile-icon">${icon('shield')}</span>
+        <div><strong>Email address</strong><small>${user.email_verified ? 'Verified' : 'Verification pending'}</small></div>
+        ${user.email && !user.email_verified ? '<button class="btn btn-secondary" type="button" id="profile-resend">Send verification email</button>' : ''}
+      </div>
+      ${state.authSession?.mfa_available ? `<div class="profile-row">
+        <span class="tile-icon">${icon('shield')}</span>
+        <div><strong>Authenticator app</strong><small>${user.totp_enabled ? 'Enabled' : state.authSession.admin_mfa_required ? 'Required for admin access' : 'Optional second step for sign-in'}</small></div>
+        ${user.totp_enabled && state.authSession.admin_mfa_required ? '' : `<button class="btn btn-secondary" type="button" id="profile-mfa">${user.totp_enabled ? 'Disable authenticator' : 'Set up authenticator'}</button>`}
+      </div>` : ''}
+    </section>
     <section class="card panel danger-zone"><div><h2>Remove practice data</h2><p class="subtle">Delete your uploaded resumes, saved jobs, interview history, and related usage logs.</p></div>
       <button class="btn btn-danger-quiet" id="profile-remove-data" type="button">Remove data</button>
     </section>
   </main>`);
 }
+
+function openAuthenticatorSettings() {
+  const disabling = state.user.totp_enabled;
+  const codeInput = '<div class="field"><label for="mfa-code">Authenticator code</label><input id="mfa-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></div>';
+  const panel = openDialog('mfa-settings', disabling ? 'Disable authenticator' : 'Set up your authenticator', `
+    <form id="mfa-form">
+      <div class="field"><label for="mfa-password">Current password</label><input id="mfa-password" name="password" type="password" autocomplete="current-password" maxlength="128" required></div>
+      ${disabling ? codeInput : ''}
+      <p class="form-error" role="alert"></p>
+    </form>`,
+  '<button class="btn btn-quiet" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="mfa-form">Continue</button>');
+  if (panel.dataset.bound) return;
+  panel.dataset.bound = 'true';
+  const form = panel.querySelector('form');
+  const button = panel.querySelector('button[type="submit"]');
+  let confirming = false;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const error = form.querySelector('[role="alert"]');
+    button.disabled = true;
+    error.textContent = '';
+    try {
+      if (disabling) applySession(await authApi.disableMfa({ password: fields.get('password'), code: fields.get('code') }));
+      else if (confirming) applySession(await authApi.confirmMfa(fields.get('code')));
+      else {
+        const setup = await authApi.setupMfa(fields.get('password'));
+        if (!panel.isConnected) return;
+        confirming = true;
+        form.innerHTML = `
+          <p>In your authenticator app, add a time-based account named InterviewAI with this setup key.</p>
+          <p><code>${escapeHtml(setup.secret)}</code></p>${codeInput}<p class="form-error" role="alert"></p>`;
+        button.textContent = 'Enable authenticator';
+        form.querySelector('input').focus();
+        return;
+      }
+      panel.close();
+      render();
+      showToast(disabling ? 'Authenticator disabled' : 'Authenticator enabled');
+    } catch (failure) {
+      error.textContent = normalizeApiError(failure);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
 async function loadUserData() {
-  const token = getAuthToken();
+  const token = getSessionMarker();
   if (!token) return;
   try {
     const [user, credits, resumes, jobs, interviews] = await Promise.all([userApi.profile(), userApi.credits(), resumeApi.list(), jobApi.list(), interviewApi.history()]);
-    if (token !== getAuthToken()) return;
+    if (token !== getSessionMarker()) return;
     const balance = Number(credits.balance_interviews ?? credits.balance_minutes ?? 0);
     Object.assign(state, { user, creditBalance: balance, resumes, jobs, interviews });
     if (!['auth', 'results', 'interview'].includes(state.view)) render();
   } catch (error) {
-    if (error.status === 401) { resetUserState(); window.history.replaceState({}, '', '#login'); render(); }
-    else showToast('Could not load your account', normalizeApiError(error));
+    if (token === getSessionMarker()) showToast('Could not load your account', normalizeApiError(error));
   }
 }
 function render() { ({ dashboard: accountDashboard, resume, setup, interview: realtimeLiveInterview, results: resultsFromApi, history: accountHistory, 'resume-review': resumeReviewPage, profile: accountProfile, auth }[state.view] || accountDashboard)(); }
@@ -1421,24 +1519,59 @@ async function removeUserData() {
   }
 }
 
+function applySession(session) {
+  state.user = session.user;
+  state.authSession = session;
+}
+
 async function submitAuth(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('#auth-submit');
   const error = form.querySelector('#auth-error');
+  const message = form.querySelector('#auth-message');
   const values = new FormData(form);
-  const payload = { email: values.get('email'), password: values.get('password') };
+  const email = values.get('email');
+  const password = values.get('password');
+  const code = values.get('code');
   button.disabled = true;
   error.textContent = '';
+  message.textContent = '';
   try {
-    if (state.authMode === 'register') await authApi.register({ ...payload, full_name: values.get('name') });
-    else await authApi.login(payload);
-    state.view = 'dashboard';
-    window.history.replaceState({}, '', window.location.pathname);
-    render();
-    await loadUserData();
+    if (state.authMode === 'login') {
+      applySession(await authApi.login({ email, password, ...(code ? { code } : {}) }));
+      state.view = 'dashboard';
+      window.history.replaceState({}, '', window.location.pathname);
+      render();
+      await loadUserData();
+      return;
+    }
+    if (state.authMode === 'register') {
+      const result = await authApi.register({ email, password, full_name: values.get('name') });
+      state.authMessage = result.message;
+      state.authMode = 'login';
+      render();
+    } else if (state.authMode === 'resend' || state.authMode === 'forgot') {
+      const request = state.authMode === 'resend' ? authApi.resend : authApi.forgot;
+      message.textContent = (await request(email)).message;
+    } else {
+      const verifying = state.authMode === 'verify';
+      if (verifying) await authApi.verify(state.emailActionToken, password);
+      else await authApi.reset({ token: state.emailActionToken, password });
+      state.emailActionToken = null;
+      state.authMode = 'login';
+      state.authMessage = verifying ? 'Email verified. You can sign in now.' : 'Password reset. Sign in with your new password.';
+      render();
+    }
   } catch (authError) {
     error.textContent = normalizeApiError(authError);
+    const field = form.querySelector('#auth-mfa-field');
+    if (field && authError.detail === 'Enter your authenticator code') {
+      field.hidden = false;
+      const input = field.querySelector('input');
+      input.required = true;
+      input.focus();
+    }
   } finally {
     button.disabled = false;
   }
@@ -1457,6 +1590,19 @@ function bindEvents() {
   }));
   document.querySelectorAll('[data-resume-interview]').forEach(button => button.addEventListener('click', () => resumeInterview(button)));
   document.querySelector('#profile-logout')?.addEventListener('click', logout);
+  document.querySelector('#profile-mfa')?.addEventListener('click', openAuthenticatorSettings);
+  document.querySelector('#profile-resend')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const result = await authApi.resend(state.user.email);
+      showToast('Verification request received', result.message);
+    } catch (error) {
+      showToast('Could not request verification', normalizeApiError(error));
+    } finally {
+      button.disabled = false;
+    }
+  });
   document.querySelector('#profile-remove-data')?.addEventListener('click', removeUserData);
   document.querySelector('#change-resume')?.addEventListener('click', () => {
     state.resumeReplacing = true;
@@ -1516,11 +1662,13 @@ function bindEvents() {
       handleFile(event.dataTransfer.files[0]);
     });
   }
-  document.querySelector('#auth-switch')?.addEventListener('click', () => {
-    state.authMode = state.authMode === 'login' ? 'register' : 'login';
+  document.querySelectorAll('[data-auth-mode]').forEach(button => button.addEventListener('click', () => {
+    state.authMode = button.dataset.authMode;
+    state.authMessage = '';
+    state.emailActionToken = null;
     render();
     document.querySelector('#auth-form input')?.focus();
-  });
+  }));
   document.querySelector('#auth-form')?.addEventListener('submit', submitAuth);
   document.querySelector('[data-edit-role]')?.addEventListener('click', editTargetRole);
   document.querySelector('#description')?.addEventListener('input', event => { state.jobDescription = event.target.value; });
@@ -1562,13 +1710,13 @@ async function handleFile(file) {
     render();
     return;
   }
-  const token = getAuthToken();
+  const token = getSessionMarker();
   state.resumeUploading = true;
   state.resumeError = null;
   render();
   try {
     const uploaded = await resumeApi.upload(file);
-    if (token !== getAuthToken()) return;
+    if (token !== getSessionMarker()) return;
     const { extracted_text, ...metadata } = uploaded;
     state.resumes = [metadata, ...state.resumes.filter(item => item.id !== metadata.id)];
     state.resume = uploaded;
@@ -1577,11 +1725,11 @@ async function handleFile(file) {
     if (error.status === 401) {
       resetUserState();
       render();
-    } else if (token === getAuthToken()) {
+    } else if (token === getSessionMarker()) {
       state.resumeError = normalizeApiError(error, 'Could not upload the resume. Try again.');
     }
   } finally {
-    if (token === getAuthToken()) {
+    if (token === getSessionMarker()) {
       state.resumeUploading = false;
       if (state.view === 'resume') {
         render();
@@ -1593,7 +1741,7 @@ async function handleFile(file) {
 
 async function prepareInterview() {
   if (state.preparingInterview || !canContinueToSetup()) return;
-  const token = getAuthToken();
+  const token = getSessionMarker();
   if (!token || !state.user?.target_role) return;
   const options = {
     resume_id: getLatestResume().id,
@@ -1606,10 +1754,10 @@ async function prepareInterview() {
   syncJobSetupValidation();
   try {
     const interview = await interviewApi.create(options);
-    if (state.view !== 'setup' || token !== getAuthToken()) return;
+    if (state.view !== 'setup' || token !== getSessionMarker()) return;
     const started = await interviewApi.start(interview.id);
     const question = await interviewApi.currentQuestion(interview.id);
-    if (state.view !== 'setup' || token !== getAuthToken()) return;
+    if (state.view !== 'setup' || token !== getSessionMarker()) return;
     enterInterview(started, question);
   } catch (error) {
     if (state.view !== 'setup') return;
@@ -1641,9 +1789,9 @@ function enterInterview(interview, question) {
 async function resumeInterview(button) {
   if (state.preparingInterview) return;
   const id = button.dataset.resumeInterview;
-  const token = getAuthToken();
+  const token = getSessionMarker();
   const view = state.view;
-  const stillHere = () => state.view === view && token === getAuthToken();
+  const stillHere = () => state.view === view && token === getSessionMarker();
   state.preparingInterview = true;
   button.disabled = true;
   try {
@@ -1722,10 +1870,47 @@ const tabTitleAnimation = useTabTitleAnimation({
 });
 window.addEventListener('beforeunload', tabTitleAnimation.cleanup);
 
-try {
-  render();
-  loadUserData();
-} catch (error) {
-  console.error('Render failed:', error);
-  document.body.innerHTML = `<pre style="padding:20px">Render error: ${error.message}</pre>`;
+function readEmailActionLink() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const mode = params.has('verify-email') ? 'verify' : params.has('reset-password') ? 'reset' : null;
+  if (!mode) return false;
+  state.emailActionToken = params.get(mode === 'verify' ? 'verify-email' : 'reset-password');
+  state.authMode = mode;
+  state.view = 'auth';
+  window.history.replaceState({}, '', window.location.pathname + window.location.search);
+  return true;
 }
+
+window.addEventListener('interviewai:session-expired', () => {
+  resetUserState();
+  state.authMode = 'login';
+  state.authMessage = 'Sign in to continue.';
+  render();
+});
+window.addEventListener('hashchange', () => {
+  if (!readEmailActionLink()) return;
+  cleanupRealtimeInterview();
+  window.onbeforeunload = null;
+  render();
+});
+
+async function initializeApp() {
+  if (readEmailActionLink() || window.location.hash === '#forgot-password') {
+    if (window.location.hash === '#forgot-password') state.authMode = 'forgot';
+    render();
+    return;
+  }
+  try {
+    applySession(await authApi.session());
+    state.view = window.location.hash === '#security' ? 'profile' : 'dashboard';
+  } catch (error) {
+    if (error.status && error.status !== 401) state.authMessage = normalizeApiError(error);
+  }
+  render();
+  await loadUserData();
+}
+
+initializeApp().catch(error => {
+  console.error('Could not initialize InterviewAI', error);
+  app.textContent = 'Could not open InterviewAI. Refresh the page to try again.';
+});

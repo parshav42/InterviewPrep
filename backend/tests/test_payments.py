@@ -1,3 +1,5 @@
+from tests.session_helpers import auth_headers as account_headers
+
 import hashlib
 import hmac
 import json
@@ -22,12 +24,7 @@ class FakeRazorpayClient:
 
 
 def auth_headers(client):
-    response = client.post(
-        "/api/auth/register",
-        json={"email": "payments@example.com", "password": "correct horse battery", "full_name": "Payment User"},
-    )
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
-
+    return account_headers(client, "pay@example.com")
 
 def sign(secret, payload):
     return hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
@@ -85,13 +82,14 @@ def test_simultaneous_payment_verification_grants_credits_once(client, monkeypat
     payload = {"razorpay_order_id": "order_test_123", "razorpay_payment_id": "pay_test_123"}
     payload["razorpay_signature"] = sign("payment-secret", b"order_test_123|pay_test_123")
     ready = Barrier(2)
-    fulfill = payments._fulfill_order
+    matches = payments._signature_matches
 
-    def concurrent_fulfillment(db, order, payment_id):
+    def concurrent_verification(secret, body, signature):
+        # Rendezvous before PostgreSQL locks the order row.
         ready.wait(timeout=5)
-        return fulfill(db, order, payment_id)
+        return matches(secret, body, signature)
 
-    monkeypatch.setattr(payments, "_fulfill_order", concurrent_fulfillment)
+    monkeypatch.setattr(payments, "_signature_matches", concurrent_verification)
     with ThreadPoolExecutor(max_workers=2) as executor:
         responses = list(executor.map(lambda _: client.post("/api/payments/verify", headers=headers, json=payload), range(2)))
     assert all(response.status_code == 200 and response.json()["balance_interviews"] == 15 for response in responses)

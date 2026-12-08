@@ -1,99 +1,197 @@
-import logging
-from datetime import datetime, timezone
-from uuid import UUID
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2PasswordRequestForm
-from sqlalchemy import select
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.core.security import create_access_token, create_email_verification_token, decode_access_token, decode_email_verification_token, hash_password, verify_password
+from app.api.dependencies import current_session
+from app.core.auth_rate_limit import limit_auth_attempt
+from app.core.config import get_settings
+from app.core.security import DUMMY_PASSWORD_HASH, hash_password, token_digest, utcnow, verify_password
+from app.core.sessions import (
+    AuthenticatedSession, clear_session_cookie, end_session, needs_email_verification, read_session,
+    revoke_user_sessions, start_session, validate_origin,
+)
 from app.db.database import get_db
-from app.db.models.user import User, UserSession
-from app.schemas.auth import AuthResponse, LoginRequest, RegisterRequest
+from app.db.models.user import AuthActionToken, User, UserRole
+from app.schemas.auth import (
+    AuthResponse, EmailRequest, LoginRequest, MFAConfirmRequest, MFADisableRequest,
+    PasswordResetRequest, ReauthenticateRequest, RegisterRequest, VerifyEmailRequest,
+)
+from app.services.auth_email import RESET, VERIFY, active_token_user, deliver_action_email
+from app.services.auth_mfa import begin_enrollment, confirm_enrollment, consume_code
 from app.services.credit_service import ensure_credit_account
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
-logger = logging.getLogger(__name__)
+Database = Annotated[Session, Depends(get_db)]
+CurrentSession = Annotated[AuthenticatedSession, Depends(current_session)]
+PublicAuthOrigin = Depends(validate_origin)
+
+LOGIN_ERROR = "Invalid email, password, or code"
+REGISTER_MESSAGE = "If this address can be registered, you can sign in after any required email verification."
 
 
-def issue_auth(user: User, db: Session) -> AuthResponse:
-    now = datetime.now(timezone.utc)
-    user.last_login_at = now
-    session = UserSession(user_id=user.id)
-    db.add(session)
-    db.flush()
-    db.commit()
-    db.refresh(user)
-    return AuthResponse(access_token=create_access_token(str(user.id), str(session.id)), user=user)
+def session_response(auth: AuthenticatedSession) -> AuthResponse:
+    settings = get_settings()
+    return AuthResponse(
+        user=auth.user, csrf_token=auth.csrf_token,
+        mfa_available=bool(settings.auth_totp_encryption_key),
+        admin_mfa_required=settings.auth_require_admin_mfa and auth.user.role == UserRole.ADMIN,
+    )
 
 
-@router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
+@router.post("/register", status_code=201, dependencies=[PublicAuthOrigin])
+def register(payload: RegisterRequest, request: Request, background_tasks: BackgroundTasks, db: Database) -> dict[str, str]:
     email = payload.email.lower()
-    if db.scalar(select(User).where(User.email == email)):
-        raise HTTPException(status_code=409, detail="An account with this email already exists")
-    user = User(email=email, password_hash=hash_password(payload.password), full_name=payload.full_name.strip())
-    db.add(user)
+    limit_auth_attempt(db, request, "register", email)
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    user_id = db.scalar(
+        insert(User)
+        .values(email=email, password_hash=hash_password(payload.password), full_name=payload.full_name.strip())
+        .on_conflict_do_nothing(index_elements=[User.email])
+        .returning(User.id)
+    )
+    if user_id:
+        ensure_credit_account(db, user_id)
+        background_tasks.add_task(deliver_action_email, email, VERIFY)
     db.commit()
-    db.refresh(user)
-    ensure_credit_account(db, user.id)
-    db.commit()
-    response = issue_auth(user, db)
-    response.verification_token = create_email_verification_token(str(user.id))
-    return response
+    return {"message": REGISTER_MESSAGE}
 
 
-@router.post("/login", response_model=AuthResponse)
-def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
-    user = db.scalar(select(User).where(User.email == payload.email.lower()))
-    if not user or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
-    if not user.is_active:
-        raise HTTPException(status_code=403, detail="This account is inactive")
-    # if not user.email_verified:
-    #     raise HTTPException(status_code=403, detail="Email verification required")
-    return issue_auth(user, db)
+@router.post("/login", response_model=AuthResponse, dependencies=[PublicAuthOrigin])
+def login(payload: LoginRequest, request: Request, response: Response, db: Database) -> AuthResponse:
+    email = payload.email.lower()
+    limit_auth_attempt(db, request, "login", email)
+    user = db.scalar(select(User).where(User.email == email).with_for_update())
+    valid_password = verify_password(payload.password, user.password_hash if user else DUMMY_PASSWORD_HASH)
+    if not valid_password or not user or not user.is_active:
+        raise HTTPException(401, LOGIN_ERROR)
+    if needs_email_verification(user):
+        raise HTTPException(403, "Verify your email to continue")
+    if user.totp_enabled:
+        if not payload.code:
+            raise HTTPException(403, "Enter your authenticator code")
+        if not consume_code(db, user, payload.code):
+            raise HTTPException(401, LOGIN_ERROR)
+    return session_response(start_session(user, response, db, mfa_verified=user.totp_enabled))
 
 
-@router.post("/token", response_model=AuthResponse, include_in_schema=False)
-def token(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)) -> AuthResponse:
-    return login(LoginRequest(email=form_data.username, password=form_data.password), db)
+@router.get("/session", response_model=AuthResponse)
+def session(auth: CurrentSession) -> AuthResponse:
+    return session_response(auth)
 
 
-@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)), db: Session = Depends(get_db)) -> None:
-    if not credentials:
-        return
-    claims = decode_access_token(credentials.credentials)
-    if not claims:
-        return
+@router.post("/logout", status_code=204, dependencies=[PublicAuthOrigin])
+def logout(request: Request, response: Response, db: Database) -> None:
     try:
-        session_id = UUID(claims["sid"])
-    except ValueError:
-        return
-    session = db.get(UserSession, session_id)
-    if session and session.ended_at is None:
-        session.ended_at = datetime.now(timezone.utc)
-        started_at = session.started_at
-        if started_at.tzinfo is None:
-            started_at = started_at.replace(tzinfo=timezone.utc)
-        session.session_duration_seconds = max(0, int((session.ended_at - started_at).total_seconds()))
+        auth = read_session(request, db, enforce_email=False)
+    except HTTPException as error:
+        if error.status_code != 401:
+            raise
+    else:
+        end_session(auth.session)
         db.commit()
+    clear_session_cookie(response)
 
 
-@router.post("/verify-email")
-def verify_email(token: str, db: Session = Depends(get_db)) -> dict[str, str]:
-    subject = decode_email_verification_token(token)
-    if not subject:
-        raise HTTPException(status_code=400, detail="Invalid or expired email verification token")
-    try:
-        user_id = UUID(subject)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid email verification token") from exc
-    user = db.get(User, user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+@router.post("/resend-verification", status_code=202, dependencies=[PublicAuthOrigin])
+def resend_verification(payload: EmailRequest, request: Request, background_tasks: BackgroundTasks, db: Database) -> dict[str, str]:
+    email = payload.email.lower()
+    limit_auth_attempt(db, request, "resend", email)
+    background_tasks.add_task(deliver_action_email, email, VERIFY)
+    return {"message": "If verification is available for this address, you’ll receive an email."}
+
+
+@router.post("/forgot-password", status_code=202, dependencies=[PublicAuthOrigin])
+def forgot_password(payload: EmailRequest, request: Request, background_tasks: BackgroundTasks, db: Database) -> dict[str, str]:
+    email = payload.email.lower()
+    limit_auth_attempt(db, request, "forgot", email)
+    background_tasks.add_task(deliver_action_email, email, RESET)
+    return {"message": "If password reset is available for this address, you’ll receive an email."}
+
+
+def consume_action_token(db: Session, token: str, purpose: str) -> User:
+    user = active_token_user(db, token, purpose)
+    now = utcnow()
+    if not user or not db.execute(
+        update(AuthActionToken)
+        .where(
+            AuthActionToken.token_digest == token_digest(token), AuthActionToken.purpose == purpose,
+            AuthActionToken.consumed_at.is_(None), AuthActionToken.expires_at > now,
+        )
+        .values(consumed_at=now)
+    ).rowcount:
+        raise HTTPException(400, "This link is invalid or expired. Request a new one.")
+    db.execute(
+        update(AuthActionToken)
+        .where(AuthActionToken.user_id == user.id, AuthActionToken.purpose == purpose, AuthActionToken.consumed_at.is_(None))
+        .values(consumed_at=now)
+    )
+    return user
+
+
+@router.post("/verify-email", dependencies=[PublicAuthOrigin])
+def verify_email(payload: VerifyEmailRequest, request: Request, db: Database) -> dict[str, str]:
+    limit_auth_attempt(db, request, "verify", payload.token)
+    user = consume_action_token(db, payload.token, VERIFY)
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(400, "This link or password is invalid.")
     user.email_verified = True
     db.commit()
     return {"status": "verified"}
+
+
+@router.post("/reset-password", dependencies=[PublicAuthOrigin])
+def reset_password(payload: PasswordResetRequest, request: Request, response: Response, db: Database) -> dict[str, str]:
+    limit_auth_attempt(db, request, "reset", payload.token)
+    user = consume_action_token(db, payload.token, RESET)
+    if not user.email_verified:
+        raise HTTPException(400, "This link is invalid or expired. Request a new one.")
+    user.password_hash = hash_password(payload.password)
+    user.totp_pending_secret = None
+    user.totp_pending_expires_at = None
+    revoke_user_sessions(db, user)
+    db.commit()
+    clear_session_cookie(response)
+    return {"status": "password_reset"}
+
+
+def lock_mfa_user(auth: AuthenticatedSession, request: Request, db: Session) -> User:
+    limit_auth_attempt(db, request, "mfa", str(auth.user.id))
+    db.scalar(select(User).where(User.id == auth.user.id).with_for_update().execution_options(populate_existing=True))
+    return read_session(request, db).user
+
+
+@router.post("/mfa/setup")
+def setup_mfa(payload: ReauthenticateRequest, request: Request, auth: CurrentSession, db: Database) -> dict[str, str]:
+    user = lock_mfa_user(auth, request, db)
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(403, "Current password is incorrect")
+    if user.totp_enabled:
+        raise HTTPException(409, "An authenticator is already enabled")
+    secret = begin_enrollment(user)
+    db.commit()
+    return {"secret": secret}
+
+
+@router.post("/mfa/confirm", response_model=AuthResponse)
+def confirm_mfa(payload: MFAConfirmRequest, request: Request, response: Response, auth: CurrentSession, db: Database) -> AuthResponse:
+    user = lock_mfa_user(auth, request, db)
+    confirm_enrollment(user, payload.code)
+    revoke_user_sessions(db, user)
+    return session_response(start_session(user, response, db, mfa_verified=True))
+
+
+@router.post("/mfa/disable", response_model=AuthResponse)
+def disable_mfa(payload: MFADisableRequest, request: Request, response: Response, auth: CurrentSession, db: Database) -> AuthResponse:
+    user = lock_mfa_user(auth, request, db)
+    if get_settings().auth_require_admin_mfa and user.role == UserRole.ADMIN:
+        raise HTTPException(403, "Administrator MFA is required")
+    if not verify_password(payload.password, user.password_hash) or not consume_code(db, user, payload.code):
+        raise HTTPException(403, "Invalid password or authenticator code")
+    user.totp_secret = None
+    user.totp_last_counter = None
+    revoke_user_sessions(db, user)
+    return session_response(start_session(user, response, db))

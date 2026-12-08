@@ -9,12 +9,41 @@ from app.db.models.user import UserRole
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=12, max_length=128)
-    full_name: str = Field(min_length=1, max_length=160)
+    full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=1, max_length=128)
+    code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")] | None = None
+
+
+class EmailRequest(BaseModel):
+    email: EmailStr
+
+
+class ActionTokenRequest(BaseModel):
+    token: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
+
+
+class VerifyEmailRequest(ActionTokenRequest):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class PasswordResetRequest(ActionTokenRequest):
+    password: str = Field(min_length=12, max_length=128)
+
+
+class ReauthenticateRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class MFAConfirmRequest(BaseModel):
+    code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
+
+
+class MFADisableRequest(ReauthenticateRequest, MFAConfirmRequest):
+    pass
 
 
 class UserResponse(BaseModel):
@@ -26,6 +55,7 @@ class UserResponse(BaseModel):
     role: UserRole
     is_active: bool
     email_verified: bool
+    totp_enabled: bool = False
     target_role: str | None = None
 
 
@@ -34,7 +64,7 @@ class TargetRoleUpdate(BaseModel):
 
 
 class AuthResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
+    csrf_token: str
     user: UserResponse
-    verification_token: str | None = None
+    mfa_available: bool
+    admin_mfa_required: bool

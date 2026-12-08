@@ -15,9 +15,7 @@ from app.services.llm.structured_service import StructuredLLMService
 from app.services.storage_service import PrivateStorage
 
 
-def auth_headers(client, email):
-    response = client.post("/api/auth/register", json={"email": email, "password": "correct horse battery", "full_name": email.split("@")[0]})
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+from tests.session_helpers import auth_headers
 
 
 def pdf_bytes():

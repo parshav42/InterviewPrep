@@ -68,32 +68,31 @@ npx playwright install chromium --only-shell
 npm run e2e
 ```
 
-Playwright uses Node.js 20 or newer and starts a mock backend with its own temporary database and uploads on port 8010. The suite checks fake camera and microphone input, typed fallback, interview resume and expiry, feedback, practice-data removal, and admin sign-in. A manual device test checks real microphone permissions and speech recognition quality.
+Playwright uses Node.js 20 or newer and starts a mock backend with its own temporary database and uploads on port 8010. The suite exercises registration, cookie sign-in, account recovery forms, admin access, resume review, simulated checkout, and interviews with fake camera and microphone input. Use the [manual device checklist](../docs/MANUAL_VOICE_TEST.md) to check real microphone permissions and speech recognition.
 
 ## Production checklist
 
-- Use a secret manager for `DATABASE_URL`, `JWT_SECRET`, provider tokens, and storage credentials; never commit `.env`.
-- Use `APP_ENV=production` with a non-default JWT secret and an explicit non-wildcard `CORS_ORIGINS` list.
-- Put the API behind HTTPS so HSTS is meaningful, and use shared rate limiting such as Redis for multiple backend instances.
+- Keep `DATABASE_URL`, `JWT_SECRET`, provider keys, and storage credentials in a secret manager or the ignored `.env`.
+- Use `APP_ENV=production`, HTTPS, a strong random `JWT_SECRET`, and explicit `CORS_ORIGINS`. Session CSRF values and rate-limit keys are derived from `JWT_SECRET`, so all API replicas must share it.
 - Back up PostgreSQL before applying migrations and run `alembic upgrade head` during deployment.
 - Configure S3/MinIO credentials and verify private object access, retention, and deletion.
-- Replace the development email-verification console logger with a transactional email provider.
+- Follow the [authentication rollout](../DEPLOYMENT.md#authentication-rollout) for the session cutover, Resend setup, and optional administrator MFA.
 
 For PostgreSQL, set `DATABASE_URL` in an ignored `.env` and run `docker compose up --build`. The default Compose stack uses private local storage because the public MinIO image is unavailable in the current registry environment. To enable MinIO in an environment where the image is reachable, run `docker compose --profile storage up --build` and configure the storage credentials. Never put real JWT, database, LLM, or storage secrets in source control.
 
 ## Frontend connection
 
-The frontend uses the same origin as the API when served by FastAPI. Local static frontend servers on ports 4173 and 5500 use the API on port 8002. You can set `window.INTERVIEW_API_BASE` before the module loads to override the API base. The browser signs in through `/api/auth/register` or `/api/auth/login` and uses the returned token for practice features.
+The frontend uses the same origin as the API when served by FastAPI. Local static frontend servers on ports 4173 and 5500 use the same hostname on port 8002. You can set `window.INTERVIEW_API_BASE` before the module loads to override the API base. After registration, sign in through `POST /api/auth/login`. The browser stores the session cookie and the frontend keeps the CSRF value in memory. `GET /api/auth/session` restores the signed-in user and supplies the CSRF value on refresh. Include `X-CSRF-Token` on authenticated state-changing requests.
 
 ## Security boundaries
 
-- Passwords are Argon2-hashed and JWTs carry only the user ID.
+- Passwords use Argon2. PostgreSQL stores digests of opaque session and email-action tokens. The session cookie expires after 60 minutes by default and logout revokes it in the database.
+- Login, registration, verification, reset, and MFA throttles use shared database counters. A blocked request returns HTTP 429 with `Retry-After`.
+- Verification links expire after 24 hours and reset links after 30 minutes. Both are single-use. Password reset requires a previously verified address, ends all existing sessions, and preserves enrolled MFA.
 - User-facing queries always scope by the authenticated user ID.
-- Admin routes depend on the `ADMIN` role and record protected user-detail views in `admin_audit_logs`.
+- Admin routes require the `ADMIN` role, can also require a session authenticated with TOTP, and record protected user-detail views in `admin_audit_logs`.
 - Resume files use generated private keys and are never served as public URLs.
 - Analytics metadata drops known credential and private-content keys.
 - Audio providers are interfaces and raw audio is not persisted by default.
-- LLM rate limiting is process-local development protection only; production multi-instance deployments must put this limit behind a shared store such as Redis.
-- Registration logs a 24-hour email-verification token in development. Call `POST /api/auth/verify-email?token=...` with that token; production deployments must replace the console logger with a transactional email provider before requiring verification for access.
 
 Configure the LLM and S3-compatible storage before production deployment. When `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, and `STORAGE_SECRET_KEY` are set, private resume objects use S3/MinIO; otherwise development falls back to `STORAGE_LOCAL_ROOT`.

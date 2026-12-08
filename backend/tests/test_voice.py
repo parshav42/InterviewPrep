@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.db.database import SessionLocal
 from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
+from tests.session_helpers import login_account, register_account, session_headers
 from app.services.voice_service import DeterministicTextToSpeechProvider, ElevenLabsTextToSpeechProvider
 
 
@@ -33,12 +34,11 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
         return httpx.Response(upstream_status, headers={"content-type": "audio/mpeg"}, content=b"mock MP3")
 
     def register(email):
-        response = client.post("/api/auth/register", json={
-            "email": email, "password": "correct horse battery", "full_name": "Voice Candidate",
-        })
-        assert response.status_code == 201
-        account = response.json()
-        return UUID(account["user"]["id"]), {"Authorization": f"Bearer {account['access_token']}"}
+        assert register_account(client, email).status_code == 201
+        response = login_account(client, email)
+        headers = session_headers(response)
+        client.cookies.clear()
+        return UUID(response.json()["user"]["id"]), headers
 
     _, other = register("other-voice@example.com")
     user_id, owner = register("owner-voice@example.com")

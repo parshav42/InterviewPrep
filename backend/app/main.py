@@ -1,6 +1,8 @@
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.responses import Response
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +18,10 @@ project_root = Path("/app") if (Path("/app") / "index.html").exists() else Path(
 app = FastAPI(title="InterviewAI API", version="0.1.0")
 app.mount("/css", StaticFiles(directory=project_root / "css"), name="css")
 app.mount("/js", StaticFiles(directory=project_root / "js"), name="js")
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
+    allow_methods=["*"], allow_headers=["*"], expose_headers=["Retry-After"],
+)
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(resumes.router)
@@ -28,6 +33,13 @@ app.include_router(voice.router)
 app.include_router(payments.router, prefix="/api/payments", tags=["payments"])
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError) -> Response:
+    if request.url.path.startswith("/api/auth/"):
+        return JSONResponse(status_code=422, content={"detail": "Check the information you entered and try again."})
+    return await request_validation_exception_handler(request, error)
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next) -> Response:
     response = await call_next(request)
@@ -36,18 +48,21 @@ async def security_headers(request: Request, call_next) -> Response:
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; "
         "connect-src 'self' http://127.0.0.1:8002 http://localhost:8002 "
             "https://api.razorpay.com https://lumberjack.razorpay.com "
             "https://checkout.razorpay.com https://cdn.razorpay.com; "
         "media-src 'self' blob:; "
         "img-src 'self' data: blob: https://*.razorpay.com; "
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' "
+        "script-src 'self' "
             "https://checkout.razorpay.com https://cdn.razorpay.com; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.razorpay.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
         "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; "
         "form-action 'self'; "
     )
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
     if settings.app_env == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response

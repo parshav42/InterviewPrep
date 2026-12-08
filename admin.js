@@ -1,42 +1,21 @@
-import { API_BASE_URL } from './js/api.js?v=workspace-5';
+import { api, apiResponse, authApi, getSessionMarker, normalizeApiError } from './js/api.js?v=workspace-12';
 
-const TOKEN_KEY = 'interviewai_access_token';
 const REFRESH_INTERVAL_MS = 15000;
 let refreshTimer;
 let activeRequest;
 let activeController;
 let requestSequence = 0;
 
-function apiUrl(path) {
-  const normalizedPath = path.startsWith('/api') ? path.replace(/^\/api/, '') : path;
-  return `${API_BASE_URL}${normalizedPath.startsWith('/') ? normalizedPath : `/${normalizedPath}`}`;
-}
-
-function token() { return localStorage.getItem(TOKEN_KEY); }
-function setToken(value) { localStorage.setItem(TOKEN_KEY, value); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); }
-
-async function login(email, password) {
-  const response = await fetch(apiUrl('/api/auth/login'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail || 'Login failed');
-  if (body.user?.role !== 'ADMIN') { clearToken(); throw new Error('Admin access required.'); }
-  setToken(body.access_token);
-}
-
 async function get(path, signal) {
-  const requestToken = token();
-  const response = await fetch(apiUrl(path), { headers: { Authorization: `Bearer ${requestToken}` }, signal });
-  if (response.status === 401 || response.status === 403) {
-    if (requestToken === token()) {
+  try {
+    return await api(path, { signal });
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) {
       stopRefresh();
-      clearToken();
-      showAuth('Admin access required.');
+      showAuth(error.message);
     }
-    throw new Error('Admin access required.');
+    throw error;
   }
-  if (!response.ok) throw new Error(`Request failed: ${response.status}`);
-  return response.json();
 }
 
 function showAuth(message = '') {
@@ -97,63 +76,22 @@ function downloadBlobFile(response, filename) {
     URL.revokeObjectURL(objectUrl);
   });
 }
-function downloadResumeFile(path, filename) {
-  const authToken = token();
-  if (!authToken) {
-    showAuth('Admin access required.');
-    return;
+async function downloadFile(path, filename) {
+  try {
+    await downloadBlobFile(await apiResponse(path), filename);
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) {
+      stopRefresh();
+      showAuth(error.message);
+    }
+    document.querySelector('#error').textContent = normalizeApiError(error, 'Download failed.');
   }
-  fetch(apiUrl(path), { headers: { Authorization: `Bearer ${authToken}` } })
-    .then(async response => {
-      if (!response.ok) {
-        const detail = await response.json().catch(() => ({}));
-        throw new Error(detail.detail || 'Resume download failed');
-      }
-      return downloadBlobFile(response, filename);
-    })
-    .catch(error => {
-      const errorNode = document.querySelector('#error');
-      if (errorNode) errorNode.textContent = error.message || 'Resume download failed.';
-    });
 }
-function downloadMediaFile(path, filename) {
-  const authToken = token();
-  if (!authToken) {
-    showAuth('Admin access required.');
-    return;
-  }
-  fetch(apiUrl(path), { headers: { Authorization: `Bearer ${authToken}` } })
-    .then(async response => {
-      if (!response.ok) {
-        const detail = await response.json().catch(() => ({}));
-        throw new Error(detail.detail || 'Media download failed');
-      }
-      return downloadBlobFile(response, filename);
-    })
-    .catch(error => {
-      const errorNode = document.querySelector('#error');
-      if (errorNode) errorNode.textContent = error.message || 'Media download failed.';
-    });
-}
+
 function downloadAllBundle(userId, filename = 'user_bundle.zip') {
-  const authToken = token();
-  if (!authToken) {
-    showAuth('Admin access required.');
-    return;
-  }
-  fetch(apiUrl(`/api/admin/users/${userId}/download-all`), { headers: { Authorization: `Bearer ${authToken}` } })
-    .then(async response => {
-      if (!response.ok) {
-        const detail = await response.json().catch(() => ({}));
-        throw new Error(detail.detail || 'Bundle download failed');
-      }
-      return downloadBlobFile(response, filename);
-    })
-    .catch(error => {
-      const errorNode = document.querySelector('#error');
-      if (errorNode) errorNode.textContent = error.message || 'Bundle download failed.';
-    });
+  return downloadFile(`/api/admin/users/${userId}/download-all`, filename);
 }
+
 function renderUserDetail(user) {
   const panel = document.getElementById('user-detail-panel') || (() => {
     const block = document.createElement('section');
@@ -213,14 +151,14 @@ function renderUserDetail(user) {
     button.addEventListener('click', () => {
       const path = button.getAttribute('data-resume-download');
       const filename = button.getAttribute('data-resume-name') || 'resume.pdf';
-      downloadResumeFile(path, filename);
+      downloadFile(path, filename);
     });
   });
   document.querySelectorAll('[data-media-download]').forEach(button => {
     button.addEventListener('click', () => {
       const path = button.getAttribute('data-media-download');
       const filename = button.getAttribute('data-media-name') || 'media';
-      downloadMediaFile(path, filename);
+      downloadFile(path, filename);
     });
   });
   document.querySelectorAll('[data-download-all]').forEach(button => {
@@ -232,10 +170,10 @@ function renderUserDetail(user) {
   });
 }
 async function loadUserDetail(userId) {
-  const requestToken = token();
+  const requestSession = getSessionMarker();
   try {
     const user = await get(`/api/admin/users/${userId}`);
-    if (requestToken === token()) renderUserDetail(user);
+    if (requestSession === getSessionMarker()) renderUserDetail(user);
   } catch (error) {
     const errorNode = document.querySelector('#error');
     if (errorNode) errorNode.textContent = error.message || 'Could not load user profile.';
@@ -256,7 +194,7 @@ function renderDashboard(dashboard, users, userTotal) {
     button.addEventListener('click', () => {
       const path = button.getAttribute('data-resume-download');
       const filename = button.getAttribute('data-resume-name') || 'resume.pdf';
-      downloadResumeFile(path, filename);
+      downloadFile(path, filename);
     });
   });
   document.querySelectorAll('[data-user-detail]').forEach(button => {
@@ -280,31 +218,65 @@ function stopRefresh() {
   activeRequest = null;
 }
 
+async function openAdminSession(session) {
+  const securityLink = document.querySelector('#admin-security-link');
+  securityLink.hidden = true;
+  if (session.user.role !== 'ADMIN') {
+    showAuth('Admin access required.');
+    return;
+  }
+  if (session.admin_mfa_required && !session.user.totp_enabled) {
+    showAuth('Set up an authenticator before opening the admin dashboard.');
+    securityLink.hidden = false;
+    return;
+  }
+  showDashboard();
+  startRefresh();
+  await load();
+}
+
 document.querySelector('#admin-login-form').addEventListener('submit', async event => {
   event.preventDefault();
   const button = document.querySelector('#admin-login');
   const error = document.querySelector('#auth-error');
+  const code = document.querySelector('#admin-code');
   error.textContent = '';
   button.disabled = true;
   try {
-    await login(document.querySelector('#admin-email').value, document.querySelector('#admin-password').value);
+    const session = await authApi.login({
+      email: document.querySelector('#admin-email').value,
+      password: document.querySelector('#admin-password').value,
+      ...(code.value ? { code: code.value } : {}),
+    });
     document.querySelector('#admin-password').value = '';
-    showDashboard();
-    startRefresh();
-    await load();
-  }
-  catch (loginError) { error.textContent = loginError.message; }
-  finally { button.disabled = false; }
-});
-document.querySelector('#refresh').addEventListener('click', load);
-document.querySelector('#admin-logout').addEventListener('click', () => {
-  const sessionToken = token();
-  stopRefresh();
-  clearToken();
-  showAuth('');
-  if (sessionToken) {
-    fetch(apiUrl('/api/auth/logout'), { method: 'POST', headers: { Authorization: `Bearer ${sessionToken}` } }).catch(() => {});
+    code.value = '';
+    code.required = false;
+    document.querySelector('#admin-mfa-field').hidden = true;
+    await openAdminSession(session);
+  } catch (loginError) {
+    error.textContent = normalizeApiError(loginError);
+    if (loginError.detail === 'Enter your authenticator code') {
+      document.querySelector('#admin-mfa-field').hidden = false;
+      code.required = true;
+      code.focus();
+    }
+  } finally {
+    button.disabled = false;
   }
 });
 
-if (token()) { showDashboard(); load(); startRefresh(); } else showAuth('');
+document.querySelector('#refresh').addEventListener('click', load);
+document.querySelector('#admin-logout').addEventListener('click', async () => {
+  try {
+    await authApi.logout();
+    stopRefresh();
+    showAuth();
+  } catch (error) {
+    document.querySelector('#error').textContent = normalizeApiError(error);
+  }
+});
+window.addEventListener('interviewai:session-expired', () => {
+  stopRefresh();
+  showAuth('Sign in to continue.');
+});
+authApi.session().then(openAdminSession).catch(error => showAuth(error.status === 401 ? '' : normalizeApiError(error)));

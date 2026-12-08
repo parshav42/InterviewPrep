@@ -18,9 +18,7 @@ from app.services.storage_service import PrivateStorage
 from tests.test_resumes import pdf_bytes
 
 
-def auth_headers(client, email):
-    response = client.post("/api/auth/register", json={"email": email, "password": "correct horse battery", "full_name": email.split("@")[0]})
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+from tests.session_helpers import auth_headers, session_headers
 
 
 def test_interview_ownership_and_flow(client):
@@ -135,7 +133,7 @@ def test_admin_user_detail_includes_profile_resume_and_media(client):
 
     admin_login = client.post("/api/auth/login", json={"email": "admin@example.com", "password": "correct horse battery"})
     assert admin_login.status_code == 200, admin_login.text
-    admin_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+    admin_headers = session_headers(admin_login)
     response = client.get(f"/api/admin/users/{user_id}", headers=admin_headers)
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -173,7 +171,7 @@ def test_admin_user_download_all_bundle_includes_resume_and_media(client):
 
     admin_login = client.post("/api/auth/login", json={"email": "admin@example.com", "password": "correct horse battery"})
     assert admin_login.status_code == 200, admin_login.text
-    headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+    headers = session_headers(admin_login)
 
     response = client.get(f"/api/admin/users/{user_id}/download-all", headers=headers)
     assert response.status_code == 200, response.text
