@@ -123,6 +123,83 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   console.log(JSON.stringify({ spokenQuestions, echoDiscarded: consoleMessages.includes('[echo-filter] discarded STT result matching question') }));
 });
 
+test('question playback and microphone recording recover from browser speech failures', async ({ page, request }) => {
+  const registration = await request.post('/api/auth/register', {
+    data: { email: `e2e-audio-${Date.now()}@example.com`, password, full_name: 'Voice Candidate' },
+  });
+  expect(registration.status()).toBe(201);
+  const { access_token: token } = await registration.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const upload = await request.post('/api/resumes/upload', { headers, multipart: {
+    file: { name: 'resume.pdf', mimeType: 'application/pdf', buffer: pdfFixture() },
+  } });
+  expect(upload.status()).toBe(201);
+  const resume = await upload.json();
+  const draft = await request.post('/api/interviews', { headers, data: {
+    resume_id: resume.id, interview_type: 'HR', difficulty: 'Beginner', duration_target_minutes: 5,
+  } });
+  expect(draft.status()).toBe(201);
+  const { id } = await draft.json();
+  expect((await request.post(`/api/interviews/${id}/start`, { headers })).ok()).toBeTruthy();
+
+  await page.addInitScript(accessToken => {
+    localStorage.setItem('interviewai_access_token', accessToken);
+    window.speechSynthesis.speak = utterance => setTimeout(() => utterance.onerror?.({ error: 'synthesis-failed' }), 0);
+    window.SpeechRecognition = class {
+      start() { setTimeout(() => this.onerror?.({ error: 'network' }), 0); }
+      stop() {}
+    };
+    const play = HTMLMediaElement.prototype.play;
+    let blocked = false;
+    HTMLMediaElement.prototype.play = function () {
+      if (this.tagName === 'AUDIO') {
+        if (!blocked) {
+          blocked = true;
+          return Promise.reject(new DOMException('Playback needs a gesture', 'NotAllowedError'));
+        }
+        this.playbackRate = 4;
+      }
+      return play.call(this);
+    };
+  }, token);
+  const answer = 'I build and test systems that help my team deliver projects on time.';
+  const audioUploads = [];
+  await page.route('**/api/voice/transcribe', async route => {
+    audioUploads.push(route.request().postDataBuffer());
+    if (audioUploads.length === 1) {
+      await route.fulfill({ status: 503, json: { detail: 'Could not transcribe your recording. Please retry.' } });
+    } else {
+      await route.fulfill({ json: { text: answer } });
+    }
+  });
+  const questionAudio = page.waitForResponse(response => response.url().endsWith('/api/voice/synthesize'));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume interview' }).click();
+  const synthesis = await questionAudio;
+  expect(synthesis.ok()).toBeTruthy();
+  expect(synthesis.request().method()).toBe('POST');
+  expect(synthesis.headers()['content-type']).toBe('audio/wav');
+  expect(Number(synthesis.headers()['content-length'])).toBeGreaterThan(44);
+  await expect(page.getByText('Select Repeat question to enable playback.')).toBeVisible();
+  await page.getByRole('button', { name: 'Repeat question' }).click();
+  await expect(page.locator('#stage-status')).toHaveText('AI is speaking...');
+  await expect(page.locator('#stage-status')).toContainText('Speak, then select Submit answer');
+  await expect(page.getByLabel('Type your response')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Microphone' })).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#send-voice').click();
+  await expect(page.locator('#stage-status')).toContainText('Recording ready');
+  expect(audioUploads[0].includes('Content-Type: audio/webm')).toBeTruthy();
+  expect(audioUploads[0].length).toBeGreaterThan(500);
+  const answered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
+  await page.locator('#send-voice').click();
+  const response = await answered;
+  expect(response.ok()).toBeTruthy();
+  expect(response.request().postDataJSON().answer_text).toBe(answer);
+  expect(audioUploads[1].length).toBe(audioUploads[0].length);
+  await expect(page.locator('.question-count')).toHaveText('Question 2');
+});
+
 test('typed fallback, deadline, and practice data removal', async ({ page, request }) => {
   const email = `e2e-typed-${Date.now()}@example.com`;
   const registration = await request.post('/api/auth/register', { data: { email, password, full_name: 'Browser Candidate' } });

@@ -35,7 +35,7 @@ export function normalizeApiError(error, fallback = 'Something went wrong. Pleas
   return fallback;
 }
 
-export async function api(path, options = {}) {
+async function apiResponse(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (!(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   const token = getAuthToken();
@@ -52,8 +52,26 @@ export async function api(path, options = {}) {
     error.detail = detail?.detail;
     throw error;
   }
+  return response;
+}
+
+export async function api(path, options = {}) {
+  const response = await apiResponse(path, options);
   return response.status === 204 ? null : response.json();
 }
+
+export const voiceApi = {
+  async synthesize(text, signal) {
+    const response = await apiResponse('/api/voice/synthesize', { method: 'POST', body: JSON.stringify({ text }), signal });
+    if (!response.headers.get('Content-Type')?.startsWith('audio/')) throw new Error('The server did not return question audio.');
+    return response.blob();
+  },
+  transcribe(audio, signal) {
+    const body = new FormData();
+    body.append('audio', audio, 'answer');
+    return api('/api/voice/transcribe', { method: 'POST', body, signal });
+  },
+};
 
 export const authApi = {
   register: async payload => { const result = await api('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }); setAuthToken(result.access_token); return result; },

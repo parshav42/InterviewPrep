@@ -1,52 +1,92 @@
+import json
+from functools import lru_cache
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from typing import Protocol
+from threading import BoundedSemaphore
+
+from app.core.config import get_settings
+
+MAX_AUDIO_BYTES = 6 * 1024 * 1024
+MAX_AUDIO_SECONDS = 120
+SAMPLE_RATE = 16000
+AUDIO_FORMATS = {
+    "audio/webm": "matroska",
+    "video/webm": "matroska",
+    "audio/ogg": "ogg",
+    "audio/mp4": "mov",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+}
+_transcription_slot = BoundedSemaphore(1)
 
 
-class SpeechToTextProvider(Protocol):
-    def transcribe_audio(self, audio: bytes, content_type: str) -> str: ...
+class InvalidVoiceAudio(ValueError):
+    pass
 
 
-class TextToSpeechProvider(Protocol):
-    def generate_speech(self, text: str) -> bytes: ...
+@lru_cache(maxsize=1)
+def load_speech_model(model_dir: Path):
+    from vosk import Model, SetLogLevel
+
+    if not model_dir.is_dir():
+        raise RuntimeError("The voice model has not been installed")
+    SetLogLevel(-1)
+    return Model(str(model_dir))
 
 
-class UnconfiguredSpeechProvider:
+class VoskSpeechProvider:
     def transcribe_audio(self, audio: bytes, content_type: str) -> str:
-        _ = (audio, content_type)
-        raise RuntimeError("Speech-to-text provider is not configured")
+        from vosk import KaldiRecognizer
 
+        if not _transcription_slot.acquire(blocking=False):
+            raise RuntimeError("Server transcription is busy")
+        try:
+            pcm = self.decode_audio(audio, AUDIO_FORMATS[content_type])
+            model = load_speech_model(get_settings().vosk_model_dir)
+            recognizer = KaldiRecognizer(model, SAMPLE_RATE)
+            segments = []
+            for offset in range(0, len(pcm), 8000):
+                if recognizer.AcceptWaveform(pcm[offset:offset + 8000]):
+                    segments.append(json.loads(recognizer.Result())["text"])
+            segments.append(json.loads(recognizer.FinalResult())["text"])
+            return " ".join(segment for segment in segments if segment)
+        finally:
+            _transcription_slot.release()
 
-class UnconfiguredTextToSpeechProvider:
-    def generate_speech(self, text: str) -> bytes:
-        _ = text
-        raise RuntimeError("Text-to-speech provider is not configured")
-
-
-class DeterministicSpeechProvider:
-    def transcribe_audio(self, audio: bytes, content_type: str) -> str:
-        _ = content_type
-        return "Audio response received." if audio else ""
+    @staticmethod
+    def decode_audio(audio: bytes, audio_format: str) -> bytes:
+        result = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-nostdin", "-threads", "1",
+                "-protocol_whitelist", "pipe", "-f", audio_format, "-i", "pipe:0",
+                "-map", "0:a:0", "-vn", "-t", str(MAX_AUDIO_SECONDS),
+                "-ar", str(SAMPLE_RATE), "-ac", "1", "-f", "s16le", "pipe:1",
+            ],
+            input=audio,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        if result.returncode or not result.stdout:
+            raise InvalidVoiceAudio("This recording could not be read. Record your answer again.")
+        return result.stdout
 
 
 class DeterministicTextToSpeechProvider:
     def generate_speech(self, text: str) -> bytes:
-        payload = " ".join((text or "").split()).strip()[:5000]
-        if not payload:
-            raise RuntimeError("Text-to-speech text is required")
+        payload = " ".join(text.split())
         executable = shutil.which("espeak-ng") or shutil.which("espeak")
         if not executable:
             raise RuntimeError("Server text-to-speech is not installed")
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "voice.wav"
             subprocess.run(
-                [executable, "-v", "en-us", "-s", "155", "-w", str(output), payload],
+                [executable, "-v", "en-us", "-s", "155", "-w", str(output), "--stdin"],
+                input=payload.encode(),
                 check=True,
                 capture_output=True,
-                timeout=30,
+                timeout=15,
             )
-            if not output.is_file():
-                raise RuntimeError("Server text-to-speech returned no audio")
             return output.read_bytes()

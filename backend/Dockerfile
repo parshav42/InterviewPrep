@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr-eng espeak-ng \
+    && apt-get install -y --no-install-recommends tesseract-ocr-eng espeak-ng ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 ENV TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata
 COPY backend/requirements.txt .
@@ -13,6 +13,8 @@ COPY index.html admin.html admin.js favicon.svg ./
 COPY css css
 COPY native_info native_info
 COPY backend/scripts scripts
+ENV VOSK_MODEL_DIR=/opt/voice/vosk-model-small-en-us-0.15
+RUN python scripts/install_voice_model.py /opt/voice
 COPY backend/start.sh .
 COPY js js
 CMD ["sh", "start.sh"]

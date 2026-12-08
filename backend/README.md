@@ -17,6 +17,8 @@ OpenAPI is available at `http://127.0.0.1:8002/docs`. Run tests with `.venv/bin/
 
 For scanned resumes, install the English Tesseract data (`tesseract-ocr-eng` on Debian/Ubuntu). Set `TESSDATA_PREFIX` in `backend/.env` to the folder containing `eng.traineddata` if the backend cannot find it. The backend also checks `~/.local/share/InterviewPrep/tessdata` or the equivalent under `XDG_DATA_HOME`. The Docker image includes English OCR data.
 
+For server voice fallback outside Docker, install `ffmpeg` and `espeak-ng`, then run `python backend/scripts/install_voice_model.py` from the repository root using the backend virtual environment. The installer caches the English Vosk model in the user data directory. Set `VOSK_MODEL_DIR` to the model directory if you install it elsewhere. The Docker build installs these dependencies automatically.
+
 Serve the frontend locally from the repository root with `python3 -m http.server 5500`; it uses `http://127.0.0.1:8002/api` by default.
 
 ## AI provider
@@ -92,4 +94,4 @@ The frontend uses the same origin as the API when served by FastAPI. Local stati
 - LLM rate limiting is process-local development protection only; production multi-instance deployments must put this limit behind a shared store such as Redis.
 - Registration logs a 24-hour email-verification token in development. Call `POST /api/auth/verify-email?token=...` with that token; production deployments must replace the console logger with a transactional email provider before requiring verification for access.
 
-The LLM and voice services currently use explicit development adapters/protocols. Configure provider adapters and S3-compatible storage before production deployment. When `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, and `STORAGE_SECRET_KEY` are set, private resume objects use S3/MinIO; otherwise development falls back to `STORAGE_LOCAL_ROOT`.
+Configure the LLM and S3-compatible storage before production deployment. When `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, and `STORAGE_SECRET_KEY` are set, private resume objects use S3/MinIO; otherwise development falls back to `STORAGE_LOCAL_ROOT`.

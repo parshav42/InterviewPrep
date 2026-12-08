@@ -40,12 +40,12 @@ The API listens on http://127.0.0.1:8002 and the frontend is served by the API i
 
 - Camera requests use a separate `getUserMedia({ video: true, audio: false })` stream.
 - Microphone requests use `getUserMedia({ audio: true, video: false })`.
-- TTS waits for `speechSynthesis` and only starts listening after the utterance ends.
+- The microphone starts listening after the question audio ends.
 - STT uses `SpeechRecognition`/`webkitSpeechRecognition` with `continuous` and `interimResults` enabled.
 - Silence detection auto-submits three seconds after the last recognized speech. Candidates can also submit manually.
-- If TTS or STT is unavailable, text fallback UI is shown without blocking the interview.
+- Candidates can type their answer if microphone permission is denied or recording is unavailable.
 
-Browser speech is the preferred production voice path: the live interview uses the browser's native TTS and STT APIs directly. The authenticated backend `/api/voice/transcribe` and `/api/voice/synthesize` adapters are deterministic local fallbacks for environments that need server-side audio handling; they are not external speech-provider integrations.
+The live interview prefers browser speech. If question playback fails, the server generates WAV audio with eSpeak NG. If browser recognition fails with the microphone still available, the browser records the spoken answer and sends it for English transcription with Vosk when the candidate selects **Submit answer**. The Docker image includes both fallbacks.
 
 ## Verification commands
 

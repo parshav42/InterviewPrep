@@ -1,115 +1,177 @@
+import { voiceApi } from './api.js?v=workspace-6';
+
 const SPEECH_TAIL_DELAY_MS = 500;
+const SPEECH_START_TIMEOUT_MS = 2500;
+const MAX_RECORDING_MS = 120000;
 
 export class BrowserTextToSpeechProvider {
   constructor() {
     this.synthesis = window.speechSynthesis;
-    this.endTimer = null;
+    this.preferServer = !this.synthesis || !window.SpeechSynthesisUtterance;
     this.playbackId = 0;
-    this.serverAudio = null;
   }
 
   get available() {
-    return Boolean((this.synthesis && window.SpeechSynthesisUtterance) || window.location?.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(window.location?.hostname));
+    return !this.preferServer || typeof window.Audio === 'function';
   }
 
-  async serverSpeak(text, callbacks) {
-    const playbackId = this.playbackId;
-    const token = localStorage.getItem('interviewai_access_token');
-    const apiBase = window.INTERVIEW_API_BASE
-      ? String(window.INTERVIEW_API_BASE).replace(/\/+$/, '')
-      : (window.location.protocol === 'http:' || window.location.protocol === 'https:' ? '/api' : '');
-    const response = await fetch(`${apiBase}/voice/synthesize?text=${encodeURIComponent(text)}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!response.ok) throw new Error('Server voice could not be generated.');
-    const blob = await response.blob();
-    if (this.playbackId !== playbackId) return false;
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    this.serverAudio = audio;
-    audio.onplay = () => callbacks.onStart?.();
-    audio.onended = () => {
-      URL.revokeObjectURL(url);
-      this.serverAudio = null;
-      if (this.playbackId === playbackId) callbacks.onEnd?.();
+  async serverSpeak(text, playbackId, { onStart, onEnd, onError }) {
+    let audio;
+    const isCurrent = () => this.playbackId === playbackId;
+    const onFailure = error => {
+      if (!isCurrent() || (audio && this.serverAudio !== audio)) return;
+      this.releaseAudio();
+      onError?.(error);
     };
-    audio.onerror = () => {
-      URL.revokeObjectURL(url);
-      this.serverAudio = null;
-      if (this.playbackId === playbackId) callbacks.onError?.(new Error('Audio playback failed.'));
-    };
-    await audio.play();
-    return true;
-  }
-
-  async waitForVoices() {
-    if (!this.available) return;
-    const voices = this.synthesis.getVoices();
-    if (voices.length) return;
-    await new Promise(resolve => {
-      const finish = () => {
-        clearTimeout(timeout);
-        this.synthesis.removeEventListener('voiceschanged', finish);
-        resolve();
+    try {
+      if (this.cachedSpeech?.text !== text) {
+        this.request = new AbortController();
+        const timeout = setTimeout(() => {
+          if (isCurrent()) this.request.abort();
+        }, 20000);
+        try {
+          const blob = await voiceApi.synthesize(text, this.request.signal);
+          if (!isCurrent()) return;
+          this.cachedSpeech = { text, blob };
+        } finally {
+          clearTimeout(timeout);
+          if (isCurrent()) this.request = null;
+        }
+      }
+      this.audioUrl = URL.createObjectURL(this.cachedSpeech.blob);
+      audio = this.serverAudio = new Audio(this.audioUrl);
+      audio.onplaying = () => { if (isCurrent()) onStart?.(); };
+      audio.onended = () => {
+        if (!isCurrent()) return;
+        this.releaseAudio();
+        this.endTimer = setTimeout(() => onEnd?.(), SPEECH_TAIL_DELAY_MS);
       };
-      const timeout = setTimeout(finish, 800);
-      this.synthesis.addEventListener('voiceschanged', finish, { once: true });
-    });
+      audio.onerror = () => onFailure(new Error('Your browser could not play the question audio.'));
+      await audio.play();
+    } catch (error) {
+      onFailure(error);
+    }
   }
 
-  async speak(text, { onStart, onEnd, onError } = {}) {
+  speak(text, callbacks = {}) {
     this.stop();
     const playbackId = this.playbackId;
-    if (!this.synthesis || !window.SpeechSynthesisUtterance) {
-      try {
-        return await this.serverSpeak(text, { onStart, onEnd, onError });
-      } catch (error) {
-        onError?.(error);
-        return false;
-      }
-    }
-    await this.waitForVoices();
-    if (this.playbackId !== playbackId) return false;
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'en-US';
-    const normalizedLength = String(text || '').trim().length;
-    utterance.rate = normalizedLength > 180 ? 0.91 : 0.98;
-    utterance.pitch = 1;
-    const voices = this.synthesis.getVoices();
-    const preferredVoice = voices.find(voice => voice.lang && voice.lang.toLowerCase().startsWith('en')) || voices[0];
-    if (preferredVoice) {
-      utterance.voice = preferredVoice;
-      utterance.lang = preferredVoice.lang || 'en-US';
-    }
-    utterance.onstart = () => { if (this.playbackId === playbackId) onStart?.(); };
-    utterance.onend = () => {
-      if (this.playbackId !== playbackId) return;
-      this.endTimer = setTimeout(() => {
-        this.endTimer = null;
-        if (this.playbackId === playbackId) onEnd?.();
-      }, SPEECH_TAIL_DELAY_MS);
+    if (this.preferServer) return this.serverSpeak(text, playbackId, callbacks);
+
+    const isCurrent = () => this.playbackId === playbackId && !this.preferServer;
+    const fallback = () => {
+      if (!isCurrent()) return;
+      this.preferServer = true;
+      clearTimeout(this.startTimer);
+      this.synthesis.cancel();
+      this.serverSpeak(text, playbackId, callbacks);
     };
-    utterance.onerror = event => {
-      if (this.playbackId !== playbackId) return;
-      this.serverSpeak(text, { onStart, onEnd, onError }).catch(error =>
-        onError?.(new Error(`Text-to-speech failed and server fallback is unavailable: ${error.message}`))
-      );
-    };
-    this.synthesis.speak(utterance);
-    return true;
+    try {
+      const utterance = new SpeechSynthesisUtterance(text);
+      const voice = this.synthesis.getVoices().find(item => item.lang?.toLowerCase().startsWith('en'));
+      utterance.lang = voice?.lang || 'en-US';
+      if (voice) utterance.voice = voice;
+      utterance.rate = text.length > 180 ? 0.91 : 0.98;
+      utterance.onstart = () => {
+        if (!isCurrent()) return;
+        clearTimeout(this.startTimer);
+        callbacks.onStart?.();
+      };
+      utterance.onend = () => {
+        if (!isCurrent()) return;
+        clearTimeout(this.startTimer);
+        this.endTimer = setTimeout(() => callbacks.onEnd?.(), SPEECH_TAIL_DELAY_MS);
+      };
+      utterance.onerror = fallback;
+      this.startTimer = setTimeout(fallback, SPEECH_START_TIMEOUT_MS);
+      this.synthesis.speak(utterance);
+    } catch {
+      fallback();
+    }
+  }
+
+  releaseAudio() {
+    if (this.serverAudio) {
+      this.serverAudio.onplaying = this.serverAudio.onended = this.serverAudio.onerror = null;
+      this.serverAudio.pause();
+      this.serverAudio = null;
+    }
+    if (this.audioUrl) {
+      URL.revokeObjectURL(this.audioUrl);
+      this.audioUrl = null;
+    }
   }
 
   stop() {
     this.playbackId += 1;
-    if (this.endTimer) {
-      clearTimeout(this.endTimer);
-      this.endTimer = null;
-    }
+    clearTimeout(this.startTimer);
+    clearTimeout(this.endTimer);
+    this.request?.abort();
+    this.request = null;
     this.synthesis?.cancel();
-    if (this.serverAudio) {
-      this.serverAudio.pause();
-      this.serverAudio = null;
-    }
+    this.releaseAudio();
+  }
+}
+
+export class RecordedSpeechProvider {
+  get available() { return typeof window.MediaRecorder === 'function'; }
+  get hasRecording() { return Boolean(this.recorder); }
+
+  start(stream, { onLimit, onError }) {
+    this.stop();
+    const supportedMime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
+      .find(mime => MediaRecorder.isTypeSupported?.(mime));
+    const recorder = new MediaRecorder(stream, {
+      audioBitsPerSecond: 48000,
+      ...(supportedMime ? { mimeType: supportedMime } : {}),
+    });
+    this.recorder = recorder;
+    const parts = [];
+    this.finished = new Promise(resolve => {
+      let failed = false;
+      recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
+      recorder.onstop = () => {
+        if (this.recorder === recorder) clearTimeout(this.limitTimer);
+        const mimeType = parts.find(part => part.type)?.type || recorder.mimeType;
+        resolve(failed ? null : new Blob(parts, { type: mimeType }));
+      };
+      recorder.onerror = () => {
+        failed = true;
+        resolve(null);
+        if (this.recorder === recorder) onError();
+      };
+    });
+    recorder.start();
+    this.limitTimer = setTimeout(() => {
+      if (recorder.state !== 'inactive') recorder.stop();
+      onLimit();
+    }, MAX_RECORDING_MS);
+  }
+
+  pause() {
+    if (this.recorder?.state === 'recording') this.recorder.pause();
+  }
+
+  resume() {
+    if (this.recorder?.state === 'paused') this.recorder.resume();
+  }
+
+  async finish() {
+    const recorder = this.recorder;
+    if (!recorder) return null;
+    clearTimeout(this.limitTimer);
+    if (recorder.state !== 'inactive') recorder.stop();
+    const audio = await this.finished;
+    if (this.recorder === recorder) this.recorder = null;
+    return audio;
+  }
+
+  stop() {
+    clearTimeout(this.limitTimer);
+    const recorder = this.recorder;
+    this.recorder = null;
+    this.finished = null;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
   }
 }
 
@@ -117,11 +179,6 @@ export class BrowserSpeechToTextProvider {
   constructor() {
     this.Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     this.recognition = null;
-    this.onInterim = null;
-    this.onFinal = null;
-    this.onStart = null;
-    this.onEnd = null;
-    this.onError = null;
   }
 
   get available() { return Boolean(this.Recognition); }
@@ -132,16 +189,18 @@ export class BrowserSpeechToTextProvider {
       return false;
     }
     this.stop();
-    this.onInterim = onInterim;
-    this.onFinal = onFinal;
-    this.onStart = onStart;
-    this.onEnd = onEnd;
-    this.onError = onError;
-    const recognition = new this.Recognition();
+    let recognition;
+    try {
+      recognition = new this.Recognition();
+    } catch (error) {
+      onError?.(error);
+      return false;
+    }
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = 'en-US';
     recognition.onresult = event => {
+      clearTimeout(this.startTimer);
       let interim = '';
       let finalText = '';
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
@@ -153,31 +212,41 @@ export class BrowserSpeechToTextProvider {
         console.debug('[voice] discarded STT result while TTS is speaking');
         return;
       }
-      if (interim) this.onInterim?.(interim.trim());
-      if (finalText) this.onFinal?.(finalText.trim());
+      if (interim) onInterim?.(interim.trim());
+      if (finalText) onFinal?.(finalText.trim());
     };
-    recognition.onend = () => this.onEnd?.();
+    recognition.onend = () => {
+      clearTimeout(this.startTimer);
+      onEnd?.();
+    };
     recognition.onerror = event => {
-      const message = event.error === 'not-allowed' || event.error === 'service-not-allowed'
-        ? 'Microphone access is required for the voice interview.'
-        : (event.error || 'Speech recognition failed.');
-      this.onError?.(new Error(message));
+      clearTimeout(this.startTimer);
+      onError?.(new Error(event.error || 'Speech recognition failed.'));
     };
     this.recognition = recognition;
-    recognition.onstart = () => this.onStart?.();
+    recognition.onstart = () => {
+      clearTimeout(this.startTimer);
+      onStart?.();
+    };
+    this.startTimer = setTimeout(() => {
+      this.stop();
+      onError?.(new Error('Browser speech recognition did not start.'));
+    }, SPEECH_START_TIMEOUT_MS);
     try {
       recognition.start();
     } catch (error) {
-      this.recognition = null;
-      this.onError?.(error);
+      this.stop();
+      onError?.(error);
       return false;
     }
     return true;
   }
 
   stop() {
+    clearTimeout(this.startTimer);
     if (!this.recognition) return;
     this.recognition.onresult = null;
+    this.recognition.onstart = null;
     this.recognition.onend = null;
     this.recognition.onerror = null;
     try { this.recognition.stop(); } catch (error) { /* already stopped */ }

@@ -44,7 +44,7 @@ Never commit real values.
 
 ### Voice path
 
-The production interview flow prefers browser-native `speechSynthesis` and `SpeechRecognition`/`webkitSpeechRecognition`, so no speech-provider key is required for the main voice experience. Backend `/api/voice/transcribe` and `/api/voice/synthesize` use deterministic local adapters as fallbacks. Wire an external provider only when server-side audio processing is required.
+The production interview flow prefers browser speech services. The backend Docker image includes eSpeak NG for question playback and FFmpeg plus an English Vosk model for recorded answers. The model is downloaded and checksum-verified during the build. The authenticated fallbacks use the same API URL as the interview and require no speech-provider keys. Rebuild the backend image when deploying the fallback. If the frontend and API are hosted separately, deploy the updated frontend as well.
 
 ## Commands
 
@@ -70,7 +70,7 @@ Production must reject the development JWT secret and wildcard CORS. HSTS is emi
 
 ## Manual voice check
 
-Use Chrome on a laptop with a camera and microphone. Open the root URL, register, verify the email token, upload a valid PDF, create an interview, and enter the live view. Allow both permissions. Confirm the camera preview has a live image, the question is spoken, recognition begins after speech ends, the transcript appears, and three seconds of silence submits the answer and advances the question. End the interview and confirm final feedback renders. Repeat once with camera denied and once with microphone denied to check the corresponding fallback.
+Start an interview in Chrome and then in Brave. Allow the microphone and verify the question plays. If the browser asks for a playback gesture, select **Repeat question**. Speak an answer and submit it when using recorded mode. Confirm the interview advances and final feedback renders. Repeat with microphone permission denied and confirm you can type an answer. [Voice verification checklist](docs/MANUAL_VOICE_TEST.md)
 
 ## Rollback
 

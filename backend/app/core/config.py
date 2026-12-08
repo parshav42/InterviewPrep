@@ -1,5 +1,6 @@
 from pathlib import Path
 from functools import lru_cache
+import os
 from typing import Annotated
 
 from pydantic import BeforeValidator, SecretStr, field_validator, model_validator
@@ -8,6 +9,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_ROOT if (BACKEND_ROOT / "index.html").is_file() else BACKEND_ROOT.parent
+VOICE_MODEL_NAME = "vosk-model-small-en-us-0.15"
+VOICE_DATA_ROOT = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "InterviewPrep"
 
 
 def parse_cors_origins(value: str | list[str]) -> list[str]:
@@ -64,6 +67,7 @@ class Settings(BaseSettings):
     hf_base_url: str = "https://router.huggingface.co"
     hf_model: str = "Qwen/Qwen3-4B-Instruct-2507:fastest"
     speech_api_key: str | None = None
+    vosk_model_dir: Path = VOICE_DATA_ROOT / VOICE_MODEL_NAME
     tts_api_key: str | None = None
     audio_retention_days: int = 7
     max_interview_questions: int = 10
