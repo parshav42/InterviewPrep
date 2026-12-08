@@ -1,10 +1,49 @@
 # InterviewAI
 
-This project is a vanilla HTML/CSS/JS frontend with a FastAPI backend and PostgreSQL/SQLite-backed interview workflow. The browser flow is a voice interview: the AI asks a question, the browser speaks it with TTS, the microphone captures the answer, silence triggers auto-submit, and the backend evaluates the response.
+InterviewAI helps you prepare for job interviews with practice sessions tailored to your resume and target role.
 
-## Local development
+<table>
+  <tr>
+    <td align="center">
+      <strong>Try InterviewAI</strong><br />
+      Practice an interview, get feedback, and build confidence.<br /><br />
+      <a href="https://interviewai-backend-0hni.onrender.com/" target="_blank" rel="noopener noreferrer"><strong>Open the live website</strong></a>
+    </td>
+  </tr>
+</table>
+
+## What you can do
+
+- Upload a resume and get role-specific interview questions.
+- Practice by speaking or typing your answers.
+- Receive feedback on your answers and interview performance.
+- Use the app in your browser without installing anything.
+
+## How to use the website
+
+1. Open [InterviewAI](https://interviewai-backend-0hni.onrender.com/).
+2. Sign in or create an account.
+3. Add your resume and the role you want to practice for.
+4. Start an interview and answer each question by voice or text.
+5. Review your feedback and use it to prepare for your next interview.
+
+## Project structure
+
+| Path | Purpose |
+| --- | --- |
+| `index.html`, `css/`, `js/` | Browser-based InterviewAI website |
+| `backend/` | FastAPI API, database models, and interview services |
+| `backend/migrations/` | Database schema migrations |
+| `backend/tests/`, `e2e/` | Backend and browser tests |
+| `docs/` | Development and manual testing guides |
+| `DEPLOYMENT.md` | Deployment instructions |
+
+## Run locally
+
+You need Python 3 and the packages listed in `backend/requirements.txt`.
 
 1. Start the API:
+
    ```bash
    cd backend
    cp .env.example .env
@@ -14,40 +53,34 @@ This project is a vanilla HTML/CSS/JS frontend with a FastAPI backend and Postgr
    .venv/bin/alembic upgrade head
    .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8002 --reload
    ```
-2. Serve the frontend:
+
+2. In a second terminal, serve the website:
+
    ```bash
-   cd ..
    python3 -m http.server 5500
    ```
-3. Open http://127.0.0.1:5500/index.html
 
-## Docker
+3. Open <http://127.0.0.1:5500/index.html>.
+
+The local website connects to the API at `http://127.0.0.1:8002`. Alternatively, run the API from the `backend/` directory and open <http://127.0.0.1:8002/> to serve the website and API from one address.
+
+## Run with Docker
+
+From the repository root:
 
 ```bash
-cd backend
-docker compose -f docker-compose.yml up --build
+docker compose -f backend/docker-compose.yml up --build
 ```
 
-The API listens on http://127.0.0.1:8002 and the frontend is served by the API itself at the same host root. The Postgres container is exposed on 5432. The default stack uses local/private storage unless MinIO is explicitly enabled with the storage profile.
+The website and API are available at <http://127.0.0.1:8002/>. The default setup uses local development storage; see [backend/README.md](backend/README.md) to configure PostgreSQL or optional MinIO storage.
 
-## Health checks
+API health checks are available at <http://127.0.0.1:8002/health> and <http://127.0.0.1:8002/health/llm>.
 
-- http://127.0.0.1:8002/health
-- http://127.0.0.1:8002/health/llm
-- http://127.0.0.1:8002/
+## Voice interview
 
-## Browser media flow
+The website uses your browser's speech features when available. It starts listening after a question is spoken and submits your answer after a short pause. You can type an answer if microphone access or speech recognition is unavailable. The backend provides audio and transcription fallbacks for supported deployments. Camera input uses a separate video-only stream.
 
-- Camera requests use a separate `getUserMedia({ video: true, audio: false })` stream.
-- Microphone requests enable echo cancellation and noise suppression.
-- The microphone starts listening after the question audio ends.
-- STT uses `SpeechRecognition`/`webkitSpeechRecognition` with `continuous` and `interimResults` enabled.
-- A time-of-day welcome explains the hands-free flow. A pause of about three seconds after speech automatically submits the answer and starts the next question.
-- Candidates can type their answer if microphone permission is denied or recording is unavailable.
-
-The live interview prefers browser speech. If question playback fails, the server generates WAV audio with eSpeak NG. If browser recognition fails with the microphone still available, the browser detects when the candidate finishes speaking and sends the recording for English transcription with Vosk. Silence before an answer leaves the current question open. The Docker image includes both fallbacks.
-
-## Verification commands
+## Run checks
 
 ```bash
 cd backend && .venv/bin/pytest -q
@@ -57,15 +90,18 @@ npm run e2e
 docker compose -f backend/docker-compose.yml config -q
 ```
 
-The browser suite uses Node.js 20 or newer and a separate local backend with temporary test data.
+The browser tests use Node.js 20 or newer and start a local test backend with temporary data.
 
-## Manual hardware test
+For a manual microphone and speech-recognition check, follow [docs/MANUAL_VOICE_TEST.md](docs/MANUAL_VOICE_TEST.md).
 
-See [docs/MANUAL_VOICE_TEST.md](docs/MANUAL_VOICE_TEST.md) for full Chrome-on-device verification instructions.
+## Production and security
 
-## Production notes
+- Keep secrets in a local `.env` file or a deployment secret manager; never commit them.
+- Set a strong `JWT_SECRET` and explicit `CORS_ORIGINS` for production.
+- Use HTTPS, and configure shared rate limiting such as Redis when running multiple backend instances.
+- Back up PostgreSQL before applying migrations.
+- Configure and verify private file storage before accepting real resumes.
+- Accounts use database-backed sessions and rate limits. The [authentication rollout](DEPLOYMENT.md#authentication-rollout) covers signing in after migration, staging email checks, and administrator MFA enrollment.
+- Use **Settings → Account security** to resend email verification or set up an authenticator when enabled. **Forgot password** sends a recovery link to the verified email address.
 
-- Store credentials in the deployment secret settings or an ignored local `.env`.
-- Accounts use database-backed sessions and rate limits. The [authentication rollout](DEPLOYMENT.md#authentication-rollout) covers the one-time sign-in after migration, staging email checks, and administrator MFA enrollment.
-- Sign in to **Settings → Account security** to resend verification or set up an authenticator when enabled. **Forgot password** on the sign-in page sends a recovery link to the verified address.
-
+See [backend/README.md](backend/README.md) for backend configuration and [DEPLOYMENT.md](DEPLOYMENT.md) for deployment guidance.
