@@ -1,0 +1,15 @@
+.git
+.vercel
+.env
+.env.*
+**/.env
+**/.env.*
+**/.venv
+**/__pycache__
+**/.private_uploads
+**/*.db
+**/*.db-*
+node_modules
+dist
+playwright-report
+test-results
