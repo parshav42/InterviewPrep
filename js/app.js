@@ -1778,13 +1778,14 @@ function enterInterview(interview, question) {
   const duration = interview.duration_target_minutes;
   const hour = new Date().getHours();
   const welcomePeriod = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  const opening = question.question_number === 1;
   setActiveQuestion(question);
   Object.assign(state, {
     interviewId: interview.id, type: interview.interview_type, difficulty: interview.difficulty, duration: `${duration} min`,
     interviewDeadline: Date.parse(interview.expires_at) || Date.now() + duration * 60000,
     sttFallback: false, micPaused: false, timerEnded: false,
-    welcomePeriod, welcomeQuestionId: question.id, welcomePending: true,
-    welcomeText: `Good ${welcomePeriod}! I'm ${INTERVIEWER_NAME} from InterviewAI. Take a breath and answer at your own pace.`,
+    welcomePeriod, welcomeQuestionId: opening ? question.id : null, welcomePending: opening,
+    welcomeText: `Good ${welcomePeriod}! I'm ${INTERVIEWER_NAME} from InterviewAI. Pause when you're done speaking and I'll move on automatically.`,
     interviewState: 'IDLE', view: 'interview',
   });
   window.scrollTo(0, 0);

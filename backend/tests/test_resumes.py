@@ -8,7 +8,7 @@ from docx import Document
 
 from app.db.database import SessionLocal
 from app.db.models.domain import Resume
-from app.schemas.ai import CandidateProfile
+from app.schemas.ai import CandidateProfile, QuestionOutput
 from app.services.llm.base import LLMResult
 from app.services.llm.qwen_provider import LLMProviderError
 from app.services.llm.structured_service import StructuredLLMService
@@ -163,7 +163,7 @@ def test_upload_blank_pdf_returns_error(client):
     assert "Could not extract text from this PDF" in response.json()["detail"]
 
 
-def test_resume_prepares_opening_from_full_text(client, monkeypatch):
+def test_resume_prepares_followup_from_full_text(client, monkeypatch):
     question = "How did you prevent double bookings in your calendar scheduler?"
     analyzed_text = []
 
@@ -171,12 +171,13 @@ def test_resume_prepares_opening_from_full_text(client, monkeypatch):
         analyzed_text.append(text)
         return CandidateProfile(interview_questions=[question]), LLMResult(text="{}")
 
-    async def generate_opening(self, context, **kwargs):
-        raise AssertionError("The opening should use the saved resume question")
+    async def generate_batch(self, context, *, difficulty, **kwargs):
+        assert question in context
+        return [QuestionOutput(question=question, category="Technical", difficulty=difficulty)], LLMResult(text="{}")
 
     monkeypatch.setattr(StructuredLLMService, "analyze_resume", analyze_resume)
-    monkeypatch.setattr(StructuredLLMService, "generate_question", generate_opening)
-    headers = auth_headers(client, "prepared-opening@example.com")
+    monkeypatch.setattr(StructuredLLMService, "generate_question_batch", generate_batch)
+    headers = auth_headers(client, "prepared-followup@example.com")
     with fitz.open() as document:
         page = document.new_page()
         for line in range(20):
@@ -199,8 +200,14 @@ def test_resume_prepares_opening_from_full_text(client, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         starts = [pool.submit(client.post, f"/api/interviews/{interview_id}/start", headers=headers) for _ in range(2)]
         assert [start.result().status_code for start in starts] == [200, 200]
-    current = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
-    assert current["question_text"].endswith(question)
+    path = f"/api/interviews/{interview_id}"
+    current = client.get(f"{path}/questions/current", headers=headers).json()
+    for number in (1, 2):
+        assert current["question_number"] == number
+        answer = client.post(f"{path}/answer", headers=headers, json={"question_id": current["id"], "skipped": True})
+        assert answer.status_code == 200
+        current = answer.json()["next_question"]
+    assert current["question_number"] == 3 and current["question_text"] == question
 
 
 def test_resume_is_still_available_if_llm_fails(client, monkeypatch):
@@ -208,7 +215,7 @@ def test_resume_is_still_available_if_llm_fails(client, monkeypatch):
         raise LLMProviderError("The provider is temporarily unavailable")
 
     monkeypatch.setattr(StructuredLLMService, "analyze_resume", provider_unavailable)
-    monkeypatch.setattr(StructuredLLMService, "generate_question", provider_unavailable)
+    monkeypatch.setattr(StructuredLLMService, "generate_question_batch", provider_unavailable)
     headers = auth_headers(client, "resume-provider-down@example.com")
     response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")})
     assert response.status_code == 201
@@ -219,5 +226,12 @@ def test_resume_is_still_available_if_llm_fails(client, monkeypatch):
     request = {"resume_id": resume["id"], "interview_type": "Mixed", "difficulty": "Intermediate", "duration_target_minutes": 30}
     interview_id = client.post("/api/interviews", headers=headers, json=request).json()["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=headers).status_code == 200
-    current = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
-    assert "describe a project from your resume" in current["question_text"]
+    path = f"/api/interviews/{interview_id}"
+    current = client.get(f"{path}/questions/current", headers=headers).json()
+    assert current["question_text"] == "Could you tell me a little about yourself?"
+    for _ in range(2):
+        answer = client.post(f"{path}/answer", headers=headers, json={"question_id": current["id"], "skipped": True})
+        assert answer.status_code == 200
+        current = answer.json()["next_question"]
+    assert current["question_number"] == 3
+    assert current["question_text"] == "Describe a time you had to learn something quickly to finish an assignment."

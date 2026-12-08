@@ -64,7 +64,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await expect(page.locator('#interview-welcome')).toContainText('Satish Khoche from InterviewAI');
   await expect(page.locator('#interview-welcome')).toContainText('move on automatically');
   await expect(page.getByRole('button', { name: 'Submit answer', exact: true })).toBeHidden();
-  expect(await page.locator('.interviewer-card h1').innerText()).toMatch(/project|experience|role/i);
+  await expect(page.locator('.interviewer-card h1')).toHaveText('Could you tell me a little about yourself?');
   await expect.poll(() => page.evaluate(() => window.__ttsCalls || 0)).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => window.__recognitionStarted)).toBe(true);
   await expect.poll(() => page.evaluate(() => typeof window.__recognition?.onresult)).toBe('function');
@@ -79,11 +79,8 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   expect(await page.evaluate(() => window.__mediaStreams.some(stream => stream.getAudioTracks()[0]?.readyState === 'live'))).toBe(true);
   expect(await page.evaluate(() => window.__recognition !== undefined)).toBe(true);
   const answers = [
-    'I built a reliable machine learning pipeline with measurable latency improvements.',
-    'I validated the model with holdout data and monitored precision in production.',
-    'I worked with product partners to define success metrics and ship the system.',
-    'I set up integration tests to verify the scheduling API.',
-    'I measured response times to compare implementation options.',
+    'I am a backend developer interested in keeping production services reliable.',
+    'I built a machine learning pipeline and measured its latency before release.',
   ];
   for (let index = 0; index < answers.length; index += 1) {
     await expect(page.locator('#stage-status')).toContainText('Listening');
@@ -95,15 +92,19 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
     expect(response.ok()).toBeTruthy();
     expect(response.request().postDataJSON().answer_text).toBe(answers[index]);
     await expect(page.locator('.question-count')).toHaveText(`Question ${index + 2}`);
+    if (index === 0) {
+      await expect(page.locator('.interviewer-card h1')).toContainText('one experience');
+      await expect(page.locator('.interviewer-card h1')).toContainText('Backend Engineer');
+    }
   }
   await expect(page.getByLabel('Write your code')).toBeVisible();
   await expect(page.locator('#interview-welcome')).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => window.__ttsTexts.length)).toBe(6);
+  await expect.poll(() => page.evaluate(() => window.__ttsTexts.length)).toBe(3);
   const spokenQuestions = await page.evaluate(() => window.__ttsTexts);
   expect(new Set(spokenQuestions).size).toBe(spokenQuestions.length);
   await page.getByLabel('Write your code').fill('pass');
   await page.locator('#manual-answer-submit').click();
-  await expect(page.locator('.question-count')).toHaveText('Question 7');
+  await expect(page.locator('.question-count')).toHaveText('Question 4');
   const creditsBefore = await request.get('/api/user/credits', { headers });
   await page.route(/\/api\/voice\/settings\?period=/, async route => {
     const settings = await route.fetch();
@@ -113,7 +114,8 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await page.reload();
   await page.getByRole('button', { name: 'History', exact: true }).click();
   await page.getByRole('button', { name: 'Resume interview' }).click();
-  await expect(page.locator('.question-count')).toHaveText('Question 7');
+  await expect(page.locator('.question-count')).toHaveText('Question 4');
+  await expect(page.locator('#interview-welcome')).toHaveCount(0);
   const speech = await resumedAudio;
   expect(speech.ok()).toBeTruthy();
   expect(speech.request().postDataJSON()).toMatchObject({

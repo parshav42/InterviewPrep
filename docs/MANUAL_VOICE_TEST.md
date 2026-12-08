@@ -7,9 +7,9 @@ Use this checklist in Chrome and Brave with a working camera and microphone.
 3. Upload a real text-bearing PDF resume. Expected: `Resume analyzed` and `Resume detected` appear.
 4. Choose a role and interview settings, then enter the interview. Expected: a real question appears.
 5. Allow camera and microphone permissions. Expected: camera preview and both permissions are active.
-6. Confirm the time-of-day welcome and question are spoken aloud. If browser autoplay blocks audio, select **Repeat question**.
+6. Confirm Satish gives the time-of-day greeting and asks you to introduce yourself. If browser autoplay blocks audio, select **Repeat question**.
 7. Wait quietly before answering. The room should keep the question open. Speak a clear answer, then pause for about two seconds.
-8. Confirm the answer submits automatically and the next question plays. With browser recognition, the transcript appears as you speak. With recording fallback, the transcript appears after the pause. With Groq enabled, give a concrete example on question five and listen for a follow-up on that example. If Groq reaches its time limit, confirm a prepared question plays instead.
+8. Confirm the answer submits automatically and Satish asks about your experience. With browser recognition, the transcript appears as you speak. With recording fallback, the transcript appears after the pause. With Groq enabled, give a concrete example and listen for question three to follow up on that example or your resume. If Groq reaches its time limit, confirm a prepared question plays.
 9. End the interview. Expected: final feedback and score render.
 10. Repeat with camera permission denied. Expected: camera fallback is shown and the interview continues.
 11. Repeat with microphone permission denied. Expected: microphone error and text input fallback appear.

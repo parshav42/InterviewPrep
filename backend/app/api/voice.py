@@ -33,8 +33,8 @@ logger = logging.getLogger(__name__)
 WelcomePeriod = Literal["morning", "afternoon", "evening"]
 WELCOME_MESSAGES = {
     period: (
-        f"Good {period}! I'm {INTERVIEWER_IDENTITY}. Take a breath and answer in your own words. "
-        "When you're finished speaking, pause for a few seconds and I'll move on automatically."
+        f"Good {period}! I'm {INTERVIEWER_IDENTITY}. "
+        "Pause when you're done speaking and I'll move on automatically."
     )
     for period in ("morning", "afternoon", "evening")
 }

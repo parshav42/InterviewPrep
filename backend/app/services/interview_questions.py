@@ -1,7 +1,11 @@
 from app.services.llm.interview_prompts import interview_format
 
 
-OPENING_QUESTION_COUNT = 5
+OPENING_QUESTIONS = (
+    "Could you tell me a little about yourself?",
+    "Could you walk me through one experience from your work, studies, or projects that prepared you for {role}?",
+)
+OPENING_QUESTION_COUNT = len(OPENING_QUESTIONS)
 INTERVIEW_CLOSING_TEXT = "That wraps up our interview. Thank you for your time. You'll see your feedback shortly."
 
 TECHNICAL_QUESTIONS = (
@@ -78,6 +82,8 @@ QUESTION_FOUR = {
 
 
 def ready_question(interview_type: str, difficulty: str, number: int, role: str) -> tuple[str, str]:
+    if 1 <= number <= OPENING_QUESTION_COUNT:
+        return "HR", OPENING_QUESTIONS[number - 1].format(role=role)
     questions = QUESTION_BANKS[interview_format(interview_type)]
     category, text = questions[(number - 1) % len(questions)]
     if number == 4:

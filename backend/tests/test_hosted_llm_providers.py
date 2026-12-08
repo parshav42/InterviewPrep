@@ -38,6 +38,7 @@ from tests.test_resumes import pdf_bytes
 def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provider_type, key_setting, model, endpoint, request_options):
     provider_name = provider_type.provider_name
     live_calls = []
+    introduction = "I am a backend developer who enjoys improving unreliable services."
     spoken_answer = "I passed events into a queue and measured its latency before the release."
     live_question = "You mentioned a queue. Write a function that counts how many times each event ID appears in a list."
     settings = get_settings()
@@ -75,6 +76,8 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
                 await asyncio.sleep(2)
                 pytest.fail("The interview should fall back before Groq times out upstream")
             assert f"Latest answer: {spoken_answer}" in context
+            assert f"Earlier answers: {introduction}" in context
+            assert 'Resume details: {"skills":' in context and '"Python"' in context
             content = json.dumps({"question": live_question, "category": "Coding", "difficulty": "Intermediate"})
         else:
             content = (await MockLLMProvider().generate(payload["messages"])).text
@@ -104,27 +107,28 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
         assert draft.status_code == 201
         interview = f"/api/interviews/{draft.json()['id']}"
         assert client.post(f"{interview}/start", headers=headers).status_code == 200
-        first = client.get(f"{interview}/questions/current", headers=headers).json()
-        if provider_name == "groq":
-            for number in range(1, 5):
-                assert first["question_number"] == number
-                saved = client.post(f"{interview}/answer", headers=headers, json={"question_id": first["id"], "skipped": True})
-                assert saved.status_code == 200
-                first = saved.json()["next_question"]
-            assert first["question_number"] == 5 and not live_calls
+        intro = client.get(f"{interview}/questions/current", headers=headers).json()
+        assert intro["question_text"] == "Could you tell me a little about yourself?"
+        saved = client.post(f"{interview}/answer", headers=headers, json={"question_id": intro["id"], "answer_text": introduction})
+        assert saved.status_code == 200
+        experience = saved.json()["next_question"]
+        assert experience["question_number"] == 2 and not live_calls
+        assert "one experience" in experience["question_text"] and "Backend Engineer" in experience["question_text"]
         answer = client.post(f"{interview}/answer", headers=headers, json={
-            "question_id": first["id"],
+            "question_id": experience["id"],
             "answer_text": spoken_answer,
         })
         assert answer.status_code == 200
         if provider_name == "groq":
-            sixth = answer.json()["next_question"]
-            assert sixth["question_text"] == live_question and sixth["answer_mode"] == "code"
-            assert client.get(f"{interview}/questions/current", headers=headers).json() == sixth
-            replay = client.post(f"{interview}/answer", headers=headers, json={"question_id": first["id"], "answer_text": spoken_answer})
-            assert replay.json()["next_question"] == sixth and len(live_calls) == 1
-            timed_out = client.post(f"{interview}/answer", headers=headers, json={"question_id": sixth["id"], "answer_text": "return dict(counts)"})
+            third = answer.json()["next_question"]
+            assert third["question_number"] == 3 and third["question_text"] == live_question and third["answer_mode"] == "code"
+            assert client.get(f"{interview}/questions/current", headers=headers).json() == third
+            replay = client.post(f"{interview}/answer", headers=headers, json={"question_id": experience["id"], "answer_text": spoken_answer})
+            assert replay.json()["next_question"] == third and len(live_calls) == 1
+            timed_out = client.post(f"{interview}/answer", headers=headers, json={"question_id": third["id"], "skipped": True})
             assert timed_out.status_code == 200 and len(live_calls) == 2
+            assert "Latest answer: [candidate skipped]" in live_calls[-1]
+            assert timed_out.json()["next_question"]["question_number"] == 4
             assert timed_out.json()["next_question"]["question_text"] == "How would you find the cause of slow database transactions?"
             assert client.get(f"{interview}/questions/current", headers=headers).json() == timed_out.json()["next_question"]
         assert client.post(f"{interview}/end", headers=headers).status_code == 200

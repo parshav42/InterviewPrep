@@ -220,7 +220,11 @@ def test_interview_asks_multiple_questions(client, monkeypatch):
         question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
         question_numbers.append(question["question_number"])
         if answer_number == 0:
-            assert question["question_text"].startswith("Hi multiple-questions, welcome")
+            assert question["question_text"] == "Could you tell me a little about yourself?"
+        elif answer_number == 1:
+            assert "one experience from your work, studies, or projects" in question["question_text"]
+        if answer_number < 2:
+            assert question["answer_mode"] == "speech"
         assert question["question_text"] not in question_texts
         question_texts.add(question["question_text"])
         response = client.post(f"/api/interviews/{interview_id}/answer", headers=owner, json={"question_id": question["id"], "answer_text": f"A detailed answer with evidence {answer_number + 1}"})
@@ -248,13 +252,13 @@ def test_batch_failure_uses_ready_questions(client, monkeypatch):
     interview = client.post("/api/interviews", headers=owner, json={"resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 30}).json()
     interview_id = interview["id"]
     assert client.post(f"/api/interviews/{interview_id}/start", headers=owner).status_code == 200
-    for number in range(1, 6):
+    for number in range(1, 3):
         question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).json()
         assert question["question_number"] == number
         response = client.post(f"/api/interviews/{interview_id}/answer", headers=owner, json={"question_id": question["id"], "skipped": True})
         assert response.status_code == 200
-    assert response.json()["next_question"]["question_number"] == 6
-    assert response.json()["next_question"]["question_text"] == "How would you improve the reliability of a tool or system you have worked on?"
+    assert response.json()["next_question"]["question_number"] == 3
+    assert response.json()["next_question"]["question_text"] == "How do you investigate a problem when the cause is unclear?"
 
 
 def test_questions_advance_while_ollama_prepares_and_grades(client, monkeypatch):
@@ -266,8 +270,8 @@ def test_questions_advance_while_ollama_prepares_and_grades(client, monkeypatch)
     personalized = "How would you diagnose an intermittent database deadlock?"
 
     async def plan(self, context, *, interview_type, difficulty, count):
-        assert "Q5" in context and "Role: Backend Engineer" in context
-        assert (interview_type, difficulty, count) == ("Technical", "Advanced", 5)
+        assert "Q2" in context and "Q3" not in context and "Role: Backend Engineer" in context
+        assert (interview_type, difficulty, count) == ("Technical", "Advanced", 8)
         planning_started.set()
         assert await asyncio.to_thread(release_plan.wait, 10)
         return [QuestionOutput(question=personalized, category="Technical", difficulty=difficulty)], LLMResult(text="{}")
@@ -302,17 +306,16 @@ def test_questions_advance_while_ollama_prepares_and_grades(client, monkeypatch)
             # A replay while grading is in progress returns the same saved answer and the next question.
             replay = answer(first, answer_text="I checked query plans and measured database latency.")
             assert replay.json()["feedback_pending"] is True
-            next_question = replay.json()["next_question"]
-            for number in range(2, 6):
-                assert next_question["question_number"] == number
-                next_question = answer(next_question, skipped=True).json()["next_question"]
-            assert next_question["question_number"] == 6
+            second = replay.json()["next_question"]
+            assert second["question_number"] == 2
+            next_question = answer(second, skipped=True).json()["next_question"]
+            assert next_question["question_number"] == 3
 
             release_plan.set()
             assert start.result(timeout=5).status_code == 200
             assert current() == next_question
             following = answer(next_question, skipped=True).json()["next_question"]
-            assert (following["question_number"], following["question_text"]) == (7, personalized)
+            assert (following["question_number"], following["question_text"]) == (4, personalized)
             release_grade.set()
             assert first_answer.result(timeout=5).json()["answer_id"] == replay.json()["answer_id"]
         finally:
@@ -321,7 +324,7 @@ def test_questions_advance_while_ollama_prepares_and_grades(client, monkeypatch)
 
     with SessionLocal() as db:
         assert db.query(Answer).filter(Answer.question_id == UUID(first["id"])).count() == 1
-        assert db.query(InterviewQuestion).filter(InterviewQuestion.interview_id == UUID(interview["id"]), InterviewQuestion.question_number == 6).count() == 1
+        assert db.query(InterviewQuestion).filter(InterviewQuestion.interview_id == UUID(interview["id"]), InterviewQuestion.question_number == 3).count() == 1
 
 
 def test_ending_early_cancels_unneeded_question_preparation(client, monkeypatch):
@@ -548,7 +551,11 @@ def test_saved_role_is_used_for_new_interviews_and_codes_are_graded(client):
 
     first_path = f"/api/interviews/{first['id']}"
     assert client.post(f"{first_path}/start", headers=owner).status_code == 200
-    hr = client.get(f"{first_path}/questions/current", headers=owner).json()
+    intro = client.get(f"{first_path}/questions/current", headers=owner).json()
+    advance = client.post(f"{first_path}/answer", headers=owner, json={"question_id": intro["id"], "skipped": True})
+    assert advance.status_code == 200
+    hr = advance.json()["next_question"]
+    assert hr["question_number"] == 2
     assert (hr["category"], hr["answer_mode"], hr["difficulty"]) == ("HR", "speech", "Advanced")
     assert "Data Analyst" in hr["question_text"]
 
@@ -560,12 +567,12 @@ def test_saved_role_is_used_for_new_interviews_and_codes_are_graded(client):
         "question_id": opening["id"], "answer_text": "I wrote integration tests for a scheduling project to verify database transactions.",
     })
     assert response.status_code == 200
-    next_question = response.json()["next_question"]
-    for _ in range(4):
-        response = client.post(f"{second_path}/answer", headers=owner, json={"question_id": next_question["id"], "skipped": True})
-        assert response.status_code == 200
-        next_question = response.json()["next_question"]
-    coding = next_question
+    experience = response.json()["next_question"]
+    assert experience["question_number"] == 2 and "Backend Engineer" in experience["question_text"]
+    response = client.post(f"{second_path}/answer", headers=owner, json={"question_id": experience["id"], "skipped": True})
+    assert response.status_code == 200
+    coding = response.json()["next_question"]
+    assert coding["question_number"] == 3
     assert (coding["category"], coding["answer_mode"], coding["difficulty"]) == ("Coding", "code", "Advanced")
     assert client.get(f"{second_path}/questions/current", headers=owner).json()["answer_mode"] == "code"
     result = client.post(f"{second_path}/answer", headers=owner, json={"question_id": coding["id"], "answer_text": "pass"})

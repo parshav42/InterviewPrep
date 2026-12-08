@@ -18,7 +18,6 @@ from app.schemas.domain import AnswerCreate, AnswerResponse, FeedbackResponse, I
 from app.schemas.ai import FinalFeedback, QuestionOutput
 from app.services.llm.base import LLMResult
 from app.services.llm.factory import get_structured_llm_service
-from app.services.llm.interview_prompts import interview_format, question_category
 from app.services.llm.qwen_provider import LLMProviderError
 from app.services.usage_service import record_ai_usage
 from app.middleware.llm_rate_limit import check_llm_rate_limit
@@ -112,20 +111,10 @@ def _jaccard_similarity(left: str, right: str) -> float:
 
 
 def ready_interview_question(interview: Interview, user: User, db: Session, number: int) -> InterviewQuestion:
-    job = db.get(Job, interview.job_id) if interview.job_id and number == 1 else None
-    role = f"the {job.title} role" if job else "this role"
+    job = db.get(Job, interview.job_id) if interview.job_id and number == 2 else None
+    title = job.title if job else user.target_role
+    role = f"the {title} role" if title else "this role"
     category, question = ready_question(interview.interview_type, interview.difficulty, number, role)
-    if number == 1:
-        if interview_format(interview.interview_type) == "mixed" and interview.resume_id:
-            resume = db.get(Resume, interview.resume_id)
-            suggestions = resume.parsed_profile_json.get("interview_questions") if resume and not resume.deleted_at else None
-            for suggestion in suggestions if isinstance(suggestions, list) else []:
-                if (isinstance(suggestion, str) and suggestion.endswith("?") and len(suggestion) <= 240
-                        and question_category(suggestion, "Technical") == "Technical"):
-                    question = suggestion
-                    break
-        first_name = user.full_name.strip().split(maxsplit=1)
-        question = f"Hi {first_name[0] if first_name else 'there'}, welcome. {question}"
     return InterviewQuestion(
         interview_id=interview.id, question_number=number, question_text=question,
         category=category, difficulty=interview.difficulty,
@@ -504,16 +493,31 @@ async def live_followup(
         return None
     next_number = current.question_number + 1
     planned = question_at(db, interview.id, next_number) or ready_interview_question(interview, user, db, next_number)
-    asked = list(db.scalars(select(InterviewQuestion.question_text).where(
-        InterviewQuestion.interview_id == interview.id, InterviewQuestion.question_number <= current.question_number,
-    ).order_by(InterviewQuestion.question_number)))
+    turns = db.execute(
+        select(InterviewQuestion.question_text, Answer.answer_text)
+        .outerjoin(Answer, (Answer.question_id == InterviewQuestion.id) & Answer.skipped.is_(False))
+        .where(InterviewQuestion.interview_id == interview.id, InterviewQuestion.question_number <= current.question_number)
+        .order_by(InterviewQuestion.question_number)
+    ).all()
+    recent_answers = [text[:360] for _, text in turns if text][-2:]
     job = db.get(Job, interview.job_id) if interview.job_id else None
+    resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
+    resume_details = {
+        key: value for key, value in (resume.parsed_profile_json or {}).items()
+        if key in {
+            "skills", "programming_languages", "frameworks", "projects", "experience", "experience_years",
+            "internships", "education", "certifications", "interview_questions",
+        }
+        and value
+    } if resume and not resume.deleted_at else {}
     context = (
         f"Role: {job.title if job else user.target_role or 'the target role'}\n"
         f"Latest question: {current.question_text[:600]}\n"
-        f"Latest answer: {answer[:1600]}\n"
+        f"Latest answer: {answer[:1600] or '[candidate skipped]'}\n"
+        f"Earlier answers: {' | '.join(recent_answers) or '[none]'}\n"
+        f"Resume details: {json.dumps(resume_details, ensure_ascii=False)[:1600]}\n"
         f"Prepared next question ({planned.category}): {planned.question_text[:600]}\n"
-        f"Already asked: {' | '.join(text[:200] for text in asked[-8:])}"
+        f"Already asked: {' | '.join(text[:200] for text, _ in turns[-8:])}"
     )
     interview_type, difficulty = interview.interview_type, interview.difficulty
     # Release the interview lock during inference. The caller checks the turn again before saving.
@@ -526,7 +530,7 @@ async def live_followup(
     except (TimeoutError, ValueError, LLMProviderError) as error:
         logger.info("Using a prepared interview question after live follow-up failed (%s)", type(error).__name__)
         return None
-    if any(_jaccard_similarity(draft.question, text) > 0.8 for text in asked):
+    if any(_jaccard_similarity(draft.question, text) > 0.8 for text, _ in turns):
         return None
     return draft, result
 
@@ -563,8 +567,8 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
     next_number = question.question_number + 1
     settings = get_settings()
     followup = None
-    if not skipped and settings.llm_provider == "groq" and OPENING_QUESTION_COUNT < next_number <= settings.max_interview_questions:
-        followup = await live_followup(db, interview, user, question, answer_text)
+    if settings.llm_provider == "groq" and OPENING_QUESTION_COUNT < next_number <= settings.max_interview_questions:
+        followup = await live_followup(db, interview, user, question, "" if skipped else answer_text)
         if not lock_interview(db, interview_id, user_id=user_id):
             raise HTTPException(status_code=404, detail="Interview not found")
         db.refresh(interview)
