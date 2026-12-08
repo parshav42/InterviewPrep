@@ -814,8 +814,11 @@ async function initializeRealtimeInterview() {
 
 async function requestPracticeMicrophone() {
   if (state.microphoneStream) return true;
-  if (!state.speechRecognition?.available) {
+  if (!window.isSecureContext && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
     state.sttFallback = true;
+    state.microphoneStatus = 'MIC_ERROR';
+    updateRealtimeMediaUi();
+    showToast('Microphone requires HTTPS', 'Open InterviewAI over HTTPS to allow microphone access.');
     return false;
   }
   const id = state.interviewId;
@@ -832,11 +835,17 @@ async function requestPracticeMicrophone() {
     state.sttFallback = false;
     updateRealtimeMediaUi();
     return true;
-  } catch {
+  } catch (error) {
+    const message = error?.name === 'NotAllowedError'
+      ? 'Microphone permission was denied. Allow microphone access in browser settings.'
+      : error?.name === 'NotFoundError'
+        ? 'No microphone device was found.'
+        : 'Microphone access could not be started.';
     if (state.view === 'interview' && state.interviewId === id) {
       state.microphoneStatus = 'MIC_ERROR';
       state.sttFallback = true;
       updateRealtimeMediaUi();
+      showToast('Microphone unavailable', message);
     }
     return false;
   }
@@ -942,7 +951,7 @@ function updateRealtimeMediaUi() {
   state.microphoneStream?.getAudioTracks().forEach(track => { track.enabled = micActive; });
   const controls = [
     ['#camera-toggle', cameraOn, state.cameraStatus === 'CAMERA_STARTING'],
-    ['#retry-mic', micActive, state.answerMode === 'code' || !state.speechRecognition?.available || state.processingAnswer || state.microphoneStatus === 'MIC_STARTING'],
+    ['#retry-mic', micActive, state.answerMode === 'code' || state.processingAnswer || state.microphoneStatus === 'MIC_STARTING'],
     ['#speaker-toggle', state.speaker && Boolean(state.textToSpeech?.available), !state.textToSpeech?.available],
   ];
   for (const [selector, active, disabled] of controls) {

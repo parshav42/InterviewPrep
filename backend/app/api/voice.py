@@ -1,6 +1,7 @@
 from typing import Annotated
+import subprocess
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 
 from app.api.dependencies import current_user
@@ -19,4 +20,8 @@ async def transcribe(audio: UploadFile = File(...), user: Annotated[User, Depend
 @router.post("/synthesize")
 async def synthesize(text: str, user: Annotated[User, Depends(current_user)]) -> Response:
     _ = user
-    return Response(DeterministicTextToSpeechProvider().generate_speech(text), media_type="audio/wav")
+    try:
+        audio = DeterministicTextToSpeechProvider().generate_speech(text)
+    except (RuntimeError, OSError, TimeoutError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=503, detail="Server text-to-speech is unavailable") from exc
+    return Response(audio, media_type="audio/wav")

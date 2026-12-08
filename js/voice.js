@@ -5,9 +5,42 @@ export class BrowserTextToSpeechProvider {
     this.synthesis = window.speechSynthesis;
     this.endTimer = null;
     this.playbackId = 0;
+    this.serverAudio = null;
   }
 
-  get available() { return Boolean(this.synthesis && window.SpeechSynthesisUtterance); }
+  get available() {
+    return Boolean((this.synthesis && window.SpeechSynthesisUtterance) || window.location?.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(window.location?.hostname));
+  }
+
+  async serverSpeak(text, callbacks) {
+    const playbackId = this.playbackId;
+    const token = localStorage.getItem('interviewai_access_token');
+    const apiBase = window.INTERVIEW_API_BASE
+      ? String(window.INTERVIEW_API_BASE).replace(/\/+$/, '')
+      : (window.location.protocol === 'http:' || window.location.protocol === 'https:' ? '/api' : '');
+    const response = await fetch(`${apiBase}/voice/synthesize?text=${encodeURIComponent(text)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new Error('Server voice could not be generated.');
+    const blob = await response.blob();
+    if (this.playbackId !== playbackId) return false;
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    this.serverAudio = audio;
+    audio.onplay = () => callbacks.onStart?.();
+    audio.onended = () => {
+      URL.revokeObjectURL(url);
+      this.serverAudio = null;
+      if (this.playbackId === playbackId) callbacks.onEnd?.();
+    };
+    audio.onerror = () => {
+      URL.revokeObjectURL(url);
+      this.serverAudio = null;
+      if (this.playbackId === playbackId) callbacks.onError?.(new Error('Audio playback failed.'));
+    };
+    await audio.play();
+    return true;
+  }
 
   async waitForVoices() {
     if (!this.available) return;
@@ -25,12 +58,16 @@ export class BrowserTextToSpeechProvider {
   }
 
   async speak(text, { onStart, onEnd, onError } = {}) {
-    if (!this.available) {
-      onError?.(new Error('Text-to-speech is not supported in this browser.'));
-      return false;
-    }
     this.stop();
     const playbackId = this.playbackId;
+    if (!this.synthesis || !window.SpeechSynthesisUtterance) {
+      try {
+        return await this.serverSpeak(text, { onStart, onEnd, onError });
+      } catch (error) {
+        onError?.(error);
+        return false;
+      }
+    }
     await this.waitForVoices();
     if (this.playbackId !== playbackId) return false;
     const utterance = new SpeechSynthesisUtterance(text);
@@ -53,7 +90,10 @@ export class BrowserTextToSpeechProvider {
       }, SPEECH_TAIL_DELAY_MS);
     };
     utterance.onerror = event => {
-      if (this.playbackId === playbackId) onError?.(new Error(event.error || 'Text-to-speech failed.'));
+      if (this.playbackId !== playbackId) return;
+      this.serverSpeak(text, { onStart, onEnd, onError }).catch(error =>
+        onError?.(new Error(`Text-to-speech failed and server fallback is unavailable: ${error.message}`))
+      );
     };
     this.synthesis.speak(utterance);
     return true;
@@ -66,6 +106,10 @@ export class BrowserTextToSpeechProvider {
       this.endTimer = null;
     }
     this.synthesis?.cancel();
+    if (this.serverAudio) {
+      this.serverAudio.pause();
+      this.serverAudio = null;
+    }
   }
 }
 

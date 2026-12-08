@@ -1,3 +1,7 @@
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 from typing import Protocol
 
 
@@ -29,5 +33,20 @@ class DeterministicSpeechProvider:
 
 class DeterministicTextToSpeechProvider:
     def generate_speech(self, text: str) -> bytes:
-        payload = text.encode("utf-8")[:16000]
-        return b"RIFF" + (len(payload) + 36).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little") + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (8000).to_bytes(4, "little") + (16000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + len(payload).to_bytes(4, "little") + payload
+        payload = " ".join((text or "").split()).strip()[:5000]
+        if not payload:
+            raise RuntimeError("Text-to-speech text is required")
+        executable = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not executable:
+            raise RuntimeError("Server text-to-speech is not installed")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "voice.wav"
+            subprocess.run(
+                [executable, "-v", "en-us", "-s", "155", "-w", str(output), payload],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            if not output.is_file():
+                raise RuntimeError("Server text-to-speech returned no audio")
+            return output.read_bytes()
