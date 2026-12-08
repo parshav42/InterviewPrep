@@ -8,6 +8,7 @@ from app.services.llm.huggingface_provider import HuggingFaceProvider
 from app.services.llm.mock_provider import MockLLMProvider
 from app.services.llm.ollama_provider import OllamaProvider
 from app.services.llm.qwen_provider import LLMProviderError, QwenProvider
+from app.services.llm.verda_provider import VerdaProvider
 
 
 class LLMService:
@@ -31,6 +32,8 @@ class LLMService:
 @lru_cache
 def get_llm_service() -> LLMService:
     settings = get_settings()
+    if settings.llm_provider == "verda":
+        return LLMService(VerdaProvider(settings))
     if settings.llm_provider == "mock":
         return LLMService(MockLLMProvider())
     if settings.llm_provider == "ollama":

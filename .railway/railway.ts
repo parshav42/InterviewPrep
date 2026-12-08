@@ -5,13 +5,13 @@ export default defineRailway(ctx => {
   const database = postgres('postgres');
   const modelFiles = volume('ollama-models', { sizeMB: 4096 });
   const uploads = volume('resume-uploads', { sizeMB: 2048 });
-  const models = { OLLAMA_MODEL: 'qwen3:1.7b', PLAYBOOK_EMBED_MODEL: 'nomic-embed-text' };
+  const models = { PLAYBOOK_EMBED_MODEL: 'nomic-embed-text' };
 
   const ollama = service('ollama', {
     source,
     replicas: 1,
     volumeMounts: { '/models': modelFiles },
-    env: { ...models, PORT: '11434', RAILWAY_DOCKERFILE_PATH: 'deploy/ollama/Dockerfile' },
+    env: { ...models, OLLAMA_MODEL: '', PORT: '11434', RAILWAY_DOCKERFILE_PATH: 'deploy/ollama/Dockerfile' },
   });
 
   const api = service('api', {
@@ -27,7 +27,8 @@ export default defineRailway(ctx => {
       JWT_SECRET: ctx.shared.JWT_SECRET,
       CORS_ORIGINS: ctx.shared.CORS_ORIGINS,
       STORAGE_LOCAL_ROOT: '/data/uploads',
-      LLM_PROVIDER: 'ollama',
+      LLM_PROVIDER: 'verda',
+      VERDA_INFERENCE_API_KEY: ctx.shared.VERDA_INFERENCE_API_KEY,
       OLLAMA_BASE_URL: 'http://${{ollama.RAILWAY_PRIVATE_DOMAIN}}:11434',
     },
   });

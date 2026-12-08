@@ -22,7 +22,8 @@ until ollama list >/dev/null 2>&1; do
     sleep 1
 done
 
-for model in "${OLLAMA_MODEL:-qwen3:1.7b}" "${PLAYBOOK_EMBED_MODEL:-nomic-embed-text}"; do
+for model in "${OLLAMA_MODEL-qwen3:1.7b}" "${PLAYBOOK_EMBED_MODEL:-nomic-embed-text}"; do
+    [ -n "$model" ] || continue
     ollama show "$model" >/dev/null 2>&1 || ollama pull "$model"
 done
 

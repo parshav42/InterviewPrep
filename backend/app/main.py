@@ -94,8 +94,15 @@ async def llm_health() -> dict[str, str | bool]:
         "ollama": bool(settings.ollama_base_url.strip() and settings.ollama_model.strip()),
         "huggingface": bool(settings.hf_token),
         "qwen_remote": bool(settings.llm_base_url),
+        "verda": bool(settings.verda_inference_api_key and settings.verda_model),
     }.get(settings.llm_provider, False)
-    return {"status": "ok" if healthy else "unavailable", "configured": configured, "reachable": healthy}
+    response = {
+        "status": "ok" if healthy else "unavailable",
+        "configured": configured, "reachable": healthy, "provider": settings.llm_provider,
+    }
+    if settings.llm_provider == "verda":
+        response["model"] = settings.verda_model
+    return response
 
 
 @app.get("/admin", include_in_schema=False)

@@ -23,9 +23,9 @@ Serve the frontend locally from the repository root with `python3 -m http.server
 
 ## AI provider
 
-Ollama is the default for resume and job analysis, interview questions, answer scoring, and final feedback. Start Ollama and run `ollama pull qwen3:1.7b` if the model is missing. The backend defaults to `http://127.0.0.1:11434` and `qwen3:1.7b`. Set `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, or `OLLAMA_NUM_CTX` in `backend/.env` to override those settings. `/health/llm` checks that the configured model is installed.
+Verda's DeepSeek V4.1 Flash 1017 is the default for resume and job analysis, personalized interview questions, answer scoring, and final feedback. Set `VERDA_INFERENCE_API_KEY` in `backend/.env` or the backend service environment. `VERDA_MODEL` and `VERDA_MAX_TOKENS` override the defaults `deepseek-4-1-flash-1017` and `2048`. `/health/llm` checks that the key can access the configured model. [Verda model documentation](https://docs.verda.com/inference/models/deepseek-4-1-flash-1017/)
 
-To use Hugging Face, set `LLM_PROVIDER=huggingface` and `HF_TOKEN` in `backend/.env`. `LLM_PROVIDER=mock` is available for tests and demos.
+Set `LLM_PROVIDER=ollama` to use local chat with `qwen3:1.7b`, or set `LLM_PROVIDER=huggingface` and `HF_TOKEN` to use Hugging Face. `LLM_PROVIDER=mock` is available for tests and demos.
 
 ## Interview playbook retrieval
 
@@ -48,7 +48,7 @@ When the interviewer needs more information about a public technology or role-sp
 
 Public search is enabled by default. Set `INTERVIEW_WEB_SEARCH_ENABLED=false` to use local context only, or set `BRAVE_SEARCH_API_KEY` to add Brave's broader web results. The search endpoints are read-only and the application reuses recent results to keep follow-ups responsive.
 
-The first five questions are ready when the interview starts. Ollama prepares the personalized round in the background and answer grading runs after each answer is saved. If the candidate reaches a question before the batch fills that slot, the API serves a ready question for the selected format. The results page waits for grading and the final review.
+The first five questions are ready when the interview starts. The configured chat model prepares the personalized round in the background and grades each answer after it is saved. If the candidate reaches a question before the batch fills that slot, the API serves a ready question for the selected format. The results page waits for grading and the final review.
 
 ## Docker
 
