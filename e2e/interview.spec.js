@@ -66,6 +66,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await expect(page.locator('#user-video')).toBeVisible();
   await expect(page.locator('.question-count')).toHaveText('Question 1');
   await expect(page.locator('#interview-welcome')).toContainText(/^Good (morning|afternoon|evening)!/);
+  await expect(page.locator('#interview-welcome')).toContainText('Satish Khoche from InterviewAI');
   await expect(page.locator('#interview-welcome')).toContainText('move on automatically');
   await expect(page.getByRole('button', { name: 'Submit answer', exact: true })).toBeHidden();
   expect(await page.locator('.interviewer-card h1').innerText()).toMatch(/project|experience|role/i);

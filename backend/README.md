@@ -25,6 +25,8 @@ Serve the frontend locally from the repository root with `python3 -m http.server
 
 Verda's DeepSeek V4.1 Flash 1017 is the default for resume and job analysis, personalized interview questions, answer scoring, and final feedback. Set `VERDA_INFERENCE_API_KEY` in `backend/.env` or the backend service environment. `VERDA_MODEL` and `VERDA_MAX_TOKENS` override the defaults `deepseek-4-1-flash-1017` and `2048`. `/health/llm` checks that the key can access the configured model. [Verda model documentation](https://docs.verda.com/inference/models/deepseek-4-1-flash-1017/)
 
+Resume review shows basic suggestions from the extracted text while the AI review runs. If the AI service is unavailable, the candidate can keep the basic suggestions and retry the AI review using the saved resume.
+
 Set `LLM_PROVIDER=ollama` to use local chat with `qwen3:1.7b`, or set `LLM_PROVIDER=huggingface` and `HF_TOKEN` to use Hugging Face. `LLM_PROVIDER=mock` is available for tests and demos.
 
 ## Interview playbook retrieval

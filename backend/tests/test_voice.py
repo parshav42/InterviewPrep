@@ -51,6 +51,7 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     for period in ("morning", "afternoon", "evening"):
         settings_response = client.get("/api/voice/settings", headers=owner, params={"period": period})
         assert settings_response.json()["welcome_text"].startswith(f"Good {period}!")
+        assert "Satish Khoche from InterviewAI" in settings_response.json()["welcome_text"]
     assert client.get("/api/voice/settings").status_code == 401
 
     text = "Describe a project you led."

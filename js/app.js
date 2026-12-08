@@ -1,12 +1,13 @@
-import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-8';
+import { authApi, getAuthToken, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-9';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-8';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-9';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
 const ANSWER_SILENCE_TIMEOUT_MS = 3000;
 const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const MIN_ANSWER_LENGTH = 10;
+const INTERVIEWER_NAME = 'Satish Khoche';
 const resumeReviewPolls = new Set();
 
 const icons = {
@@ -205,20 +206,47 @@ function canContinueToSetup() {
 }
 function resumeReviewMarkup(resume) {
   const parsed = resume?.parsed_profile_json || resume?.parsed || {};
+  const suggestions = Array.isArray(parsed.resume_improvements) ? parsed.resume_improvements : [];
+  const list = suggestions.length
+    ? `<ul class="resume-review-list">${suggestions.map(suggestion => `<li>${escapeHtml(suggestion)}</li>`).join('')}</ul>`
+    : '';
   if (parsed.resume_review_status === 'processing') {
-    return '<p class="thinking" role="status">Your resume coach is reviewing it… <i></i><i></i><i></i></p>';
+    return `<p class="thinking" role="status">${list ? 'Basic suggestions are ready. ' : ''}Your AI review is in progress… <i></i><i></i><i></i></p>${list}`;
+  }
+  if (parsed.resume_review_status === 'basic') {
+    return `<p class="muted">Basic suggestions from your extracted resume.</p>${list}
+      <button class="btn btn-secondary" type="button" data-retry-resume-review>Retry AI review</button>`;
   }
   if (parsed.resume_review_status === 'unavailable') {
-    return '<p class="muted" role="status">Your resume is uploaded, but the AI review is temporarily unavailable. You can still continue with interview practice.</p>';
+    return '<p class="muted" role="status">Upload a readable copy of your resume to get suggestions.</p>';
   }
-  const suggestions = Array.isArray(parsed.resume_improvements) ? parsed.resume_improvements : [];
-  if (!suggestions.length) {
-    const message = parsed.resume_review_status === 'complete'
-      ? 'Your review is complete. There are no specific suggestions to share right now.'
-      : 'This saved resume does not have an AI review yet. Upload it again to get tailored suggestions.';
-    return `<p class="muted">${message}</p>`;
+  return list || '<p class="muted">Suggestions for this resume will appear here.</p>';
+}
+function currentReviewPanel(resumeId) {
+  const panel = document.querySelector('#resume-review');
+  return panel?.dataset.resumeId === resumeId ? panel : null;
+}
+function saveResumeReview(updated) {
+  const { extracted_text, ...metadata } = updated;
+  state.resumes = state.resumes.map(item => item.id === updated.id ? { ...item, ...metadata } : item);
+  if (getLatestResume()?.id === updated.id) state.resume = { ...getLatestResume(), ...updated };
+  const panel = currentReviewPanel(updated.id);
+  if (panel) panel.innerHTML = resumeReviewMarkup(updated);
+}
+async function retryResumeReview(button) {
+  const id = button.closest('#resume-review').dataset.resumeId;
+  const token = getAuthToken();
+  button.disabled = true;
+  try {
+    const updated = await resumeApi.review(id);
+    if (token !== getAuthToken()) return;
+    saveResumeReview(updated);
+    watchResumeReview(id);
+  } catch (error) {
+    if (token === getAuthToken()) showToast('Could not retry resume review', normalizeApiError(error));
+  } finally {
+    button.disabled = false;
   }
-  return `<ul class="resume-review-list">${suggestions.map(suggestion => `<li>${escapeHtml(suggestion)}</li>`).join('')}</ul>`;
 }
 async function watchResumeReview(resumeId) {
   if (resumeReviewPolls.has(resumeId)) return;
@@ -231,24 +259,25 @@ async function watchResumeReview(resumeId) {
   try {
     for (let attempt = 0; attempt < 120; attempt += 1) {
       await new Promise(resolve => window.setTimeout(resolve, 3000));
-      if (token !== getAuthToken() || !['resume', 'resume-review'].includes(state.view)) return;
-      const updated = await resumeApi.get(resumeId);
+      if (token !== getAuthToken() || !currentReviewPanel(resumeId)) return;
+      let updated;
+      try {
+        updated = await resumeApi.get(resumeId);
+      } catch (error) {
+        if (error instanceof TypeError || error.status === 429 || error.status >= 500) continue;
+        throw error;
+      }
       if (token !== getAuthToken()) return;
-      state.resumes = state.resumes.map(item => item.id === resumeId ? { ...item, ...updated } : item);
-      if (state.resume?.id === resumeId || (!state.resume && state.resumes[0]?.id === resumeId)) state.resume = updated;
+      saveResumeReview(updated);
       const review = updated.parsed_profile_json || updated.parsed || {};
-      const panel = document.querySelector('#resume-review');
-      if (panel && ['resume', 'resume-review'].includes(state.view)) panel.innerHTML = resumeReviewMarkup(updated);
       if (review.resume_review_status !== 'processing') return;
     }
-    const panel = document.querySelector('#resume-review');
-    if (panel && ['resume', 'resume-review'].includes(state.view)) {
-      panel.innerHTML = '<p class="muted" role="status">This review is taking longer than usual. You can come back to this page shortly to check again.</p>';
-    }
+    const status = currentReviewPanel(resumeId)?.querySelector('[role="status"]');
+    if (status) status.textContent = 'This review is taking longer than usual. Reopen this page to check again.';
   } catch (error) {
-    const panel = document.querySelector('#resume-review');
-    if (panel && ['resume', 'resume-review'].includes(state.view) && token === getAuthToken()) {
-      panel.innerHTML = `<p class="resume-error" role="alert">${escapeHtml(normalizeApiError(error, 'Could not load your resume review. Reopen this page to try again.'))}</p>`;
+    const status = currentReviewPanel(resumeId)?.querySelector('[role="status"]');
+    if (status && token === getAuthToken()) {
+      status.textContent = normalizeApiError(error, 'Could not load your resume review. Reopen this page to try again.');
     }
   } finally {
     resumeReviewPolls.delete(resumeId);
@@ -328,7 +357,7 @@ function resume() {
       <section class="resume-review" aria-labelledby="resume-review-title">
         <h3 id="resume-review-title">A friendly resume review</h3>
         <p class="muted">A few practical ideas to help your experience stand out.</p>
-        <div id="resume-review" aria-live="polite">${resumeReviewMarkup(selected)}</div>
+        <div id="resume-review" data-resume-id="${escapeHtml(selected.id)}" aria-live="polite">${resumeReviewMarkup(selected)}</div>
       </section>
     </div>` : `
     <div class="upload-zone" id="upload-zone">
@@ -1155,7 +1184,7 @@ function realtimeLiveInterview() {
     <div class="live-workspace">
       <div class="live-main">
         <article class="card interviewer-card">
-          <div class="question-meta"><span class="tile-icon">${icon('spark')}</span><span>AI interviewer</span><span class="question-count">Question ${state.question}</span></div>
+          <div class="question-meta"><span class="tile-icon">${icon('spark')}</span><span>${INTERVIEWER_NAME}</span><span class="question-count">Question ${state.question}</span></div>
           ${state.currentQuestionId === state.welcomeQuestionId ? `<p class="interview-welcome" id="interview-welcome">${escapeHtml(state.welcomeText)}</p>` : ''}
           <h1>${escapeHtml(state.remoteQuestion || 'Preparing your first question…')}</h1>
           <div class="live-question-actions">
@@ -1180,7 +1209,7 @@ function realtimeLiveInterview() {
       </div>
       <aside class="live-stage" aria-label="Participants">
         <div class="participant ai-participant" id="ai-presence" data-state="${state.interviewState}">
-          <span class="participant-label">AI interviewer</span><div class="interviewer-portrait" aria-hidden="true">${waveMarkup()}</div>
+          <span class="participant-label">${INTERVIEWER_NAME}</span><div class="interviewer-portrait" aria-hidden="true">${waveMarkup()}</div>
           <span class="participant-state" id="voice-status">${status}</span>
         </div>
         <div class="participant user-participant">
@@ -1300,7 +1329,7 @@ function resumeReviewPage() {
       <section class="resume-review" aria-labelledby="resume-review-title">
         <h3 id="resume-review-title">Suggestions for you</h3>
         <p class="muted">Based on the details in your resume. Only use suggestions that are accurate for your experience.</p>
-        <div id="resume-review" aria-live="polite">${resumeReviewMarkup(selected)}</div>
+        <div id="resume-review" data-resume-id="${escapeHtml(selected.id)}" aria-live="polite">${resumeReviewMarkup(selected)}</div>
       </section>
     </section>` : `<section class="card panel">${emptyState('Add a resume to get started', 'Upload a resume and we’ll suggest a few ways to make it stronger.', '<button class="btn btn-secondary" type="button" data-view="resume">Upload a resume</button>')}</section>`}
   </main>`);
@@ -1415,6 +1444,10 @@ async function submitAuth(event) {
 }
 
 function bindEvents() {
+  document.querySelector('#resume-review')?.addEventListener('click', event => {
+    const button = event.target.closest('[data-retry-resume-review]');
+    if (button) retryResumeReview(button);
+  });
   document.querySelectorAll('[data-buy]').forEach(button => button.addEventListener('click', openBuyPanel));
   document.querySelectorAll('[data-feedback-id]').forEach(button => button.addEventListener('click', () => {
     state.interviewId = button.dataset.feedbackId;
@@ -1597,7 +1630,7 @@ function enterInterview(interview, question) {
     interviewDeadline: Date.parse(interview.expires_at) || Date.now() + duration * 60000,
     sttFallback: false, micPaused: false, timerEnded: false,
     welcomePeriod, welcomeQuestionId: question.id, welcomePending: true,
-    welcomeText: `Good ${welcomePeriod}! Take a breath and answer at your own pace.`,
+    welcomeText: `Good ${welcomePeriod}! I'm ${INTERVIEWER_NAME} from InterviewAI. Take a breath and answer at your own pace.`,
     interviewState: 'IDLE', view: 'interview',
   });
   window.scrollTo(0, 0);

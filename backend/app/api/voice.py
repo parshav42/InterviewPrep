@@ -18,6 +18,7 @@ from app.db.database import get_db
 from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
 from app.db.models.user import User
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
+from app.services.llm.interview_prompts import INTERVIEWER_IDENTITY
 from app.services.voice_service import (
     AUDIO_FORMATS,
     MAX_AUDIO_BYTES,
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 WelcomePeriod = Literal["morning", "afternoon", "evening"]
 WELCOME_MESSAGES = {
     period: (
-        f"Good {period}! I'm Alex. Take a breath and answer in your own words. "
+        f"Good {period}! I'm {INTERVIEWER_IDENTITY}. Take a breath and answer in your own words. "
         "When you're finished speaking, pause for a few seconds and I'll move on automatically."
     )
     for period in ("morning", "afternoon", "evening")

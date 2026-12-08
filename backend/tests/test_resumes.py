@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from uuid import UUID
 
@@ -96,7 +97,7 @@ def test_upload_runs_and_saves_friendly_resume_review(client):
     assert all(isinstance(item, str) and item for item in detail["parsed_profile_json"]["resume_improvements"])
 
 
-def test_resume_review_failure_is_reported_without_blocking_upload(client, monkeypatch):
+def test_resume_review_falls_back_when_provider_is_unavailable(client, monkeypatch):
     async def provider_unavailable(self, text):
         raise LLMProviderError("The provider is temporarily unavailable")
 
@@ -104,10 +105,45 @@ def test_resume_review_failure_is_reported_without_blocking_upload(client, monke
     headers = auth_headers(client, "resume-review-down@example.com")
     response = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")})
     assert response.status_code == 201
+    assert response.json()["parsed_profile_json"]["resume_improvements"]
 
     detail = client.get(f"/api/resumes/{response.json()['id']}", headers=headers).json()
-    assert detail["parsed_profile_json"]["resume_review_status"] == "unavailable"
-    assert detail["parsed_profile_json"]["resume_improvements"] == []
+    assert detail["parsed_profile_json"]["resume_review_status"] == "basic"
+    assert len(detail["parsed_profile_json"]["resume_improvements"]) == 3
+
+
+def test_stalled_review_can_retry_using_the_saved_text(client, monkeypatch):
+    headers = auth_headers(client, "saved-resume-review@example.com")
+    other = auth_headers(client, "other-review-user@example.com")
+    upload = client.post("/api/resumes/upload", headers=headers, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")})
+    assert upload.status_code == 201
+    resume = upload.json()
+    path = f"/api/resumes/{resume['id']}"
+    with SessionLocal() as db:
+        saved = db.get(Resume, UUID(resume["id"]))
+        saved.parsed_profile_json = {"resume_review_status": "processing", "resume_improvements": []}
+        saved.updated_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        db.commit()
+
+    legacy = client.get("/api/resumes", headers=headers).json()[0]
+    assert legacy["parsed_profile_json"]["resume_review_status"] == "basic"
+    assert legacy["parsed_profile_json"]["resume_improvements"]
+    assert client.post(f"{path}/review", headers=other).status_code == 404
+    calls = []
+
+    async def analyze_resume(self, text):
+        calls.append(text)
+        return CandidateProfile(resume_improvements=["Describe how you used FastAPI in your project."]), LLMResult(text="{}")
+
+    monkeypatch.setattr(StructuredLLMService, "analyze_resume", analyze_resume)
+    retry = client.post(f"{path}/review", headers=headers)
+    assert retry.status_code == 202
+    assert retry.json()["parsed_profile_json"]["resume_review_status"] == "processing"
+    assert retry.json()["parsed_profile_json"]["resume_improvements"]
+    reviewed = client.get(path, headers=headers).json()
+    assert reviewed["parsed_profile_json"]["resume_review_status"] == "complete"
+    assert reviewed["parsed_profile_json"]["resume_improvements"] == ["Describe how you used FastAPI in your project."]
+    assert calls == [resume["extracted_text"]]
 
 
 def test_upload_invalid_returns_error(client):

@@ -1,6 +1,7 @@
 from io import BytesIO
 from os import environ
 from pathlib import Path
+import re
 from threading import Lock
 from zipfile import BadZipFile
 
@@ -115,3 +116,27 @@ def parse_profile(text: str) -> dict:
         "summary": summary,
         "source_line_count": len(lines),
     }
+
+
+def basic_resume_suggestions(text: str, profile: dict) -> list[str]:
+    if not any(character.isalnum() for character in text):
+        return []
+    has_work_examples = re.search(r"\b(?:experience|projects?|internships?)\b", text, re.IGNORECASE)
+    has_measurable_result = re.search(r"\b\d+(?:\.\d+)?\s*(?:%|ms\b|hours?\b|users?\b|customers?\b)", text, re.IGNORECASE)
+    return [
+        (
+            "Lead a project or experience bullet with what you personally built, changed, or delivered."
+            if has_work_examples else
+            "Add a project or experience example that explains what you did and what the result was."
+        ),
+        (
+            "Give any numbers you include context, such as the time period, baseline, or scale of the work."
+            if has_measurable_result else
+            "If you can verify the result, add a number to one bullet, such as time saved or people supported."
+        ),
+        (
+            "Connect one of your listed skills to a project or role where you applied it."
+            if profile.get("skills") else
+            "List the tools and skills you can demonstrate, then show how you used them in an example."
+        ),
+    ]
