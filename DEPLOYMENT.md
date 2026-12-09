@@ -13,7 +13,12 @@ Vercel serves the static workspace and admin pages. The browser sends requests a
 
 The Railway configuration keeps one API replica because it uses a mounted upload volume and processes interview jobs in the API process. Setup starts with an empty PostgreSQL database. Keep a backup before migrating data from a local database or upload directory.
 
-For the admin console, open a shell on the deployed Railway `api` service and run `python scripts/seed.py` with `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` set for that shell. The normal startup command runs migrations and starts the API.
+For the admin console, use the backend provider's shell and environment settings:
+
+- **Render:** In the `interviewai-backend` service, open **Environment**, add `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD`, and redeploy. Open **Shell**, run `python scripts/seed.py`, then remove the two seed variables and redeploy or restart. Set `SEED_ADMIN_OLD_EMAIL` too if the existing account uses a different email.
+- **Railway:** In the `api` service shell, set `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, and optionally `SEED_ADMIN_OLD_EMAIL`, then run `python scripts/seed.py`.
+
+The script updates an existing admin account's email and password and revokes existing sessions; otherwise it creates the account. The normal startup command runs migrations and starts the API.
 
 The Railway API also reads optional Razorpay credentials and the optional Brave Search key. If using Razorpay, set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` on Railway and set the webhook URL to the Railway API's `/api/payments/webhook` endpoint.
 
