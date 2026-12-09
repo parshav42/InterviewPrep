@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -33,6 +33,7 @@ from app.services.voice_service import (
     InvalidVoiceAudio,
     VoskSpeechProvider,
     VoskTranscription,
+    get_speech_model,
 )
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
@@ -56,7 +57,8 @@ class SynthesisRequest(BaseModel):
 
 @router.get("/settings")
 def voice_settings(
-    user: Annotated[User, Depends(current_user)], period: WelcomePeriod | None = None,
+    user: Annotated[User, Depends(current_user)], background_tasks: BackgroundTasks,
+    period: WelcomePeriod | None = None,
 ) -> dict[str, bool | str]:
     settings = get_settings()
     response: dict[str, bool | str] = {
@@ -65,7 +67,16 @@ def voice_settings(
     }
     if period:
         response["welcome_text"] = WELCOME_MESSAGES[period]
+        if settings.vosk_model_dir.is_dir():
+            background_tasks.add_task(warm_transcription_model)
     return response
+
+
+def warm_transcription_model() -> None:
+    try:
+        get_speech_model(get_settings().vosk_model_dir)
+    except (OSError, RuntimeError, ValueError) as error:
+        logger.warning("Voice model could not be prepared (%s)", type(error).__name__)
 
 
 def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> str | None:
@@ -171,9 +182,10 @@ async def transcribe_live(websocket: WebSocket) -> None:
                 if not pcm or len(pcm) % 2 or len(pcm) > 8000 or total_bytes > MAX_AUDIO_SECONDS * SAMPLE_RATE * 2:
                     await websocket.close(code=1008)
                     return
-                await run_in_threadpool(transcription.accept, pcm)
-                if total_bytes >= next_progress:
-                    await websocket.send_json({"processed_bytes": total_bytes})
+                send_progress = total_bytes >= next_progress
+                preview = await run_in_threadpool(transcription.accept, pcm, preview=send_progress)
+                if send_progress:
+                    await websocket.send_json({"processed_bytes": total_bytes, "partial_text": preview})
                     next_progress += SAMPLE_RATE
     except WebSocketDisconnect:
         return

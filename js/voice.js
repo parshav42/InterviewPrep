@@ -120,7 +120,8 @@ export class BrowserTextToSpeechProvider {
 }
 
 class LiveTranscription {
-  constructor() {
+  constructor(onTranscript) {
+    this.onTranscript = onTranscript;
     this.queuedAudio = [];
     this.result = new Promise(resolve => { this.resolve = resolve; });
   }
@@ -156,8 +157,10 @@ class LiveTranscription {
       socket.onclose = () => this.stop();
       socket.onerror = () => this.stop();
       socket.onmessage = event => {
+        if (this.closed) return;
         try {
-          const { text, processed_bytes } = JSON.parse(event.data);
+          const { text, processed_bytes, partial_text } = JSON.parse(event.data);
+          if (typeof partial_text === 'string') this.onTranscript?.(partial_text);
           if (typeof text === 'string') this.stop(text);
           else if (Number.isSafeInteger(processed_bytes) && this.finishTimer) this.waitForProgress();
         } catch {
@@ -213,12 +216,12 @@ class LiveTranscription {
 }
 
 export class RecordedSpeechProvider {
-  useLiveTranscription = true;
+  preferLiveTranscript = true;
 
   get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
 
-  start(stream, { silenceMs, onSpeech, onSilence, onIdleLimit, onError }) {
+  start(stream, { silenceMs, onSpeech, onTranscript, onSilence, onIdleLimit, onError }) {
     this.stop();
     const supportedMime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
       .find(mime => MediaRecorder.isTypeSupported?.(mime));
@@ -256,10 +259,8 @@ export class RecordedSpeechProvider {
     analyser.fftSize = 2048;
     this.audioSource = context.createMediaStreamSource(stream);
     this.audioSource.connect(analyser);
-    if (this.useLiveTranscription) {
-      this.liveTranscription = new LiveTranscription();
-      this.liveTranscription.start(context, this.audioSource);
-    }
+    this.liveTranscription = new LiveTranscription(onTranscript);
+    this.liveTranscription.start(context, this.audioSource);
     const samples = new Float32Array(analyser.fftSize);
     let activeFrames = 0;
     let noiseFloor = 0.003;
@@ -345,7 +346,8 @@ export class RecordedSpeechProvider {
     this.finishing = true;
     clearInterval(this.activityTimer);
     clearTimeout(this.limitTimer);
-    const liveResult = this.liveTranscription?.finish();
+    const liveResult = this.preferLiveTranscript ? this.liveTranscription?.finish() : undefined;
+    if (!this.preferLiveTranscript) this.liveTranscription?.stop();
     const finishedRecording = this.finished;
     const speechStartMs = this.speechStartMs;
     if (recorder.state !== 'inactive') recorder.stop();

@@ -197,16 +197,22 @@ test('question playback and microphone recording recover from browser speech fai
   let liveConnections = 0;
   let liveAvailable = false;
   let releaseSlowUpload;
+  let releaseTimedOutUpload;
+  let sendPreview;
   await page.routeWebSocket('**/api/voice/transcribe/live', socket => {
     liveConnections += 1;
     if (!liveAvailable) {
       socket.close();
       return;
     }
+    sendPreview = text => socket.send(JSON.stringify({ partial_text: text }));
     socket.onMessage(message => {
       if (message === 'finish') {
         const turn = liveConnections;
-        if (turn > 3) return;
+        if (turn > 3) {
+          socket.close();
+          return;
+        }
         let bytes = 0;
         const progress = setInterval(() => {
           bytes += 16000;
@@ -226,6 +232,11 @@ test('question playback and microphone recording recover from browser speech fai
       await route.fulfill({ status: 503, json: { detail: 'Could not transcribe your recording. Please retry.' } });
     } else {
       if (audioUploads.length === 3) await new Promise(resolve => { releaseSlowUpload = resolve; });
+      if (audioUploads.length === 4) {
+        await new Promise(resolve => { releaseTimedOutUpload = resolve; });
+        await route.abort();
+        return;
+      }
       await route.fulfill({ json: { text: answer } });
     }
   });
@@ -270,6 +281,12 @@ test('question playback and microphone recording recover from browser speech fai
   await page.evaluate(() => { window.__speakingIntoMic = true; });
   await expect(page.locator('#stage-status')).toContainText('Listening to your answer');
   await expect.poll(() => liveChunks.length).toBeGreaterThan(chunksBeforeSpeaking);
+  sendPreview('I take ownership');
+  await expect(page.locator('#live-transcript-text')).toHaveText('I take ownership');
+  sendPreview('I take ownership of releases');
+  await expect(page.locator('#live-transcript-text')).toHaveText('I take ownership of releases');
+  await expect(page.locator('.question-count')).toHaveText('Question 2');
+  expect(audioUploads).toHaveLength(2);
   const liveAnswered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST', { timeout: 20000 });
   await page.evaluate(() => {
     window.__steadyMicNoise = true;
@@ -299,17 +316,25 @@ test('question playback and microphone recording recover from browser speech fai
   await page.evaluate(() => { window.__speakingIntoMic = true; });
   await expect(page.locator('#stage-status')).toContainText('Listening to your answer');
   await expect.poll(() => liveConnections).toBe(4);
+  const savedPreview = 'I write down what we agreed';
+  sendPreview(savedPreview);
+  await expect(page.locator('#live-transcript-text')).toHaveText(savedPreview);
   await page.evaluate(() => { window.__speakingIntoMic = false; });
-  await expect(page.locator('#stage-status')).toHaveText('Transcribing your answer…');
+  await expect.poll(() => Boolean(releaseTimedOutUpload)).toBe(true);
+  await page.clock.fastForward(15100);
+  await expect(page.locator('#stage-status')).toHaveText('Your transcript is ready to review.');
+  await expect(page.locator('#live-transcript-text')).toHaveText(savedPreview);
   await page.getByRole('button', { name: 'Type answer' }).click();
   const manualAnswer = 'I write down what the team agreed to and follow up when the work is done.';
+  await expect(page.getByLabel('Type your response')).toHaveValue(savedPreview);
   await page.getByLabel('Type your response').fill(manualAnswer);
+  releaseTimedOutUpload();
   const typed = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
   await page.locator('#manual-answer-submit').click();
   const typedResponse = await typed;
   expect(typedResponse.ok(), await typedResponse.text()).toBeTruthy();
   expect(typedResponse.request().postDataJSON().answer_text).toBe(manualAnswer);
-  expect(audioUploads).toHaveLength(3);
+  expect(audioUploads).toHaveLength(4);
 });
 
 test('typed fallback, deadline, and practice data removal', async ({ page, request }) => {

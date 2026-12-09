@@ -1,6 +1,6 @@
 import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-14';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-16';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-17';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -617,7 +617,8 @@ function updateRealtimeTranscript() {
   let hint = 'Speak when you’re ready. Pause briefly to finish.';
   if (state.interviewState === 'PROCESSING_ANSWER') hint = 'Processing your answer…';
   else if (state.retryVoiceAnswer && state.pendingRecording) hint = 'Select Retry answer to send your recording again, or type your answer.';
-  transcript.textContent = spokenAnswer() || hint;
+  const text = voiceAnswerDraft() || hint;
+  if (transcript.textContent !== text) transcript.textContent = text;
 }
 
 function clearSilenceTimer() { if (state.silenceTimer) { clearTimeout(state.silenceTimer); state.silenceTimer = null; } }
@@ -638,6 +639,7 @@ function speechSimilarity(left, right) {
 }
 function isQuestionEcho(transcript) { return speechSimilarity(transcript, state.remoteQuestion || '') > 0.7; }
 function spokenAnswer() { return [state.transcript, state.interimTranscript].filter(Boolean).join(' ').trim(); }
+function voiceAnswerDraft() { return [spokenAnswer(), state.recordingPreview].filter(Boolean).join(' '); }
 function answerDurationSeconds() {
   return state.answerStartedAt ? Math.min(3600, Math.round((performance.now() - state.answerStartedAt) / 1000)) : null;
 }
@@ -655,6 +657,7 @@ function setActiveQuestion(question) {
     answerDraft: '',
     transcript: '',
     interimTranscript: '',
+    recordingPreview: '',
     pendingRecording: null,
     retryVoiceAnswer: false,
     answerStartedAt: 0,
@@ -801,13 +804,19 @@ function beginRecordedAnswer() {
     recordingFailed();
     return;
   }
+  if (!state.recordedSpeech.hasRecording) state.recordingPreview = '';
   try {
     if (state.recordedSpeech.hasRecording) state.recordedSpeech.resume();
     else state.recordedSpeech.start(state.microphoneStream, {
       silenceMs: ANSWER_SILENCE_TIMEOUT_MS,
       onSpeech: () => {
+        state.recordingPreview = '';
         clearSilenceTimer();
         setRealtimeState('USER_SPEAKING', 'Listening to your answer…');
+      },
+      onTranscript: text => {
+        state.recordingPreview = isQuestionEcho(text) ? '' : text.trim();
+        updateRealtimeTranscript();
       },
       onSilence: submitRecordedAnswer,
       onIdleLimit: () => {
@@ -863,8 +872,10 @@ async function submitRecordedAnswer() {
       }
     }
     if (state.transcriptionRequest !== controller) return;
+    if (!transcript && state.recordingPreview) throw new Error('The final transcript was empty.');
     state.pendingRecording = null;
     state.processingAnswer = false;
+    state.recordingPreview = '';
     state.transcript = [state.transcript, transcript].filter(Boolean).join(' ').trim();
     if (state.transcript) await submitVoiceAnswer();
     else {
@@ -874,16 +885,21 @@ async function submitRecordedAnswer() {
   } catch (error) {
     if (state.transcriptionRequest !== controller) return;
     state.processingAnswer = false;
+    const hasDraft = Boolean(state.recordingPreview);
     if ([413, 415, 422].includes(error.status) || !state.pendingRecording) {
       state.pendingRecording = null;
-      beginListening();
+      if (hasDraft) activateTextInput(true);
+      else beginListening();
     } else {
       state.retryVoiceAnswer = true;
-      setRealtimeState('LISTENING', 'Your recording is ready to retry.');
+      setRealtimeState('LISTENING', hasDraft ? 'Your transcript is ready to review.' : 'Your recording is ready to retry.');
     }
     updateRealtimeTranscript();
     const message = controller.signal.aborted ? 'Transcription timed out. Please retry.' : normalizeApiError(error);
-    showToast('Could not transcribe your answer', message);
+    if (hasDraft) showToast('Transcript kept as a draft', state.sttFallback
+      ? 'Review and submit your draft.'
+      : 'Use Type answer to review what we heard, or retry the recording.');
+    else showToast('Could not transcribe your answer', message);
   } finally {
     if (state.transcriptionRequest === controller) state.transcriptionRequest = null;
   }
@@ -1032,7 +1048,7 @@ async function initializeRealtimeInterview() {
     .then(voiceSettings => {
       if (state.view !== 'interview' || state.interviewId !== id) return;
       if (voiceSettings?.use_server_synthesis) state.textToSpeech.preferServer = true;
-      if (voiceSettings?.use_live_transcription === false) state.recordedSpeech.useLiveTranscription = false;
+      if (voiceSettings?.use_live_transcription === false) state.recordedSpeech.preferLiveTranscript = false;
       if (voiceSettings?.welcome_text) {
         state.welcomeText = voiceSettings.welcome_text;
         const welcome = document.querySelector('#interview-welcome');
@@ -1098,10 +1114,11 @@ function activateTextInput(focus = false) {
     state.transcriptionRequest = null;
     state.processingAnswer = false;
   }
-  state.answerDraft ||= spokenAnswer();
+  state.answerDraft ||= voiceAnswerDraft();
   state.sttFallback = true;
   stopListening();
   state.pendingRecording = null;
+  state.recordingPreview = '';
   state.retryVoiceAnswer = false;
   stopInterviewMedia(state.microphoneStream);
   state.microphoneStream = null;
@@ -1140,6 +1157,7 @@ function cleanupRealtimeInterview() {
   state.transcriptionRequest?.abort();
   state.transcriptionRequest = null;
   state.pendingRecording = null;
+  state.recordingPreview = '';
   state.textToSpeech?.stop();
   stopInterviewMedia(state.mediaStream);
   stopInterviewMedia(state.microphoneStream);
@@ -1263,7 +1281,7 @@ function realtimeLiveInterview() {
         </article>
         <article class="card transcript-card">
           <div class="answer-heading"><h2>Your answer</h2><span class="live-status" role="status" id="stage-status">${status}</span></div>
-          <p class="live-transcript" id="live-transcript-text">${escapeHtml(spokenAnswer() || 'Speak when you’re ready. Your answer submits automatically after a short pause.')}</p>
+          <p class="live-transcript" id="live-transcript-text">${escapeHtml(voiceAnswerDraft() || 'Speak when you’re ready. Your answer submits automatically after a short pause.')}</p>
           <form class="manual-answer" id="manual-answer" hidden>
             <label for="manual-answer-input">${state.answerMode === 'code' ? 'Write your code' : 'Type your response'}</label>
             <textarea id="manual-answer-input" rows="4" maxlength="30000" data-code="${state.answerMode === 'code'}" ${state.answerMode === 'code' ? 'spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"' : ''} placeholder="${state.answerMode === 'code' ? 'Enter your solution here…' : 'Start typing your answer…'}" required>${escapeHtml(state.answerDraft || '')}</textarea>

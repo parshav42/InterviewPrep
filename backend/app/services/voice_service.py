@@ -44,18 +44,26 @@ def load_speech_model(model_dir: Path):
     return Model(str(model_dir))
 
 
+def get_speech_model(model_dir: Path):
+    with _model_lock:
+        return load_speech_model(model_dir)
+
+
 class VoskTranscription:
     def __init__(self) -> None:
         from vosk import KaldiRecognizer
 
-        with _model_lock:
-            model = load_speech_model(get_settings().vosk_model_dir)
+        model = get_speech_model(get_settings().vosk_model_dir)
         self.recognizer = KaldiRecognizer(model, SAMPLE_RATE)
         self.segments: list[str] = []
 
-    def accept(self, pcm: bytes) -> None:
+    def accept(self, pcm: bytes, *, preview: bool = False) -> str | None:
         if self.recognizer.AcceptWaveform(pcm):
             self.segments.append(json.loads(self.recognizer.Result())["text"])
+        if preview:
+            partial = json.loads(self.recognizer.PartialResult())["partial"]
+            return " ".join(segment for segment in [*self.segments, partial] if segment)
+        return None
 
     def finish(self) -> str:
         self.segments.append(json.loads(self.recognizer.FinalResult())["text"])

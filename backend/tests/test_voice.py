@@ -32,8 +32,10 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
     accepted = []
 
     class Transcription:
-        def accept(self, pcm):
+        def accept(self, pcm, *, preview=False):
             accepted.append(pcm)
+            if preview:
+                return "My spoken" if len(accepted) == 5 else "My spoken answer"
 
         def finish(self):
             return "My spoken answer."
@@ -52,12 +54,13 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
 
     chunks = [b"\x00\x00" * 1600] * 5
     with client.websocket_connect(url, headers={**headers, "Origin": "http://testserver"}) as socket:
-        for chunk in chunks:
-            socket.send_bytes(chunk)
-        assert socket.receive_json() == {"processed_bytes": sum(map(len, chunks))}
+        for batch, partial in enumerate(("My spoken", "My spoken answer"), 1):
+            for chunk in chunks:
+                socket.send_bytes(chunk)
+            assert socket.receive_json() == {"processed_bytes": batch * sum(map(len, chunks)), "partial_text": partial}
         socket.send_text("finish")
         assert socket.receive_json() == {"text": "My spoken answer."}
-    assert accepted == chunks
+    assert accepted == chunks * 2
 
 
 def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client, monkeypatch):
