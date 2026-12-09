@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     groq_model: str = "openai/gpt-oss-120b"
     groq_max_tokens: int = 4096
+    groq_transcription_enabled: bool = False
     verda_inference_api_key: SecretStr | None = None
     verda_model: str = "deepseek-4-1-flash-1017"
     verda_max_tokens: int = 2048

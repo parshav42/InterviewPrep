@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -29,6 +29,7 @@ from app.services.voice_service import (
     SAMPLE_RATE,
     DeterministicTextToSpeechProvider,
     ElevenLabsTextToSpeechProvider,
+    GroqTranscriptionProvider,
     InvalidVoiceAudio,
     VoskSpeechProvider,
     VoskTranscription,
@@ -57,7 +58,11 @@ class SynthesisRequest(BaseModel):
 def voice_settings(
     user: Annotated[User, Depends(current_user)], period: WelcomePeriod | None = None,
 ) -> dict[str, bool | str]:
-    response: dict[str, bool | str] = {"use_server_synthesis": ElevenLabsTextToSpeechProvider(get_settings()).available}
+    settings = get_settings()
+    response: dict[str, bool | str] = {
+        "use_server_synthesis": ElevenLabsTextToSpeechProvider(settings).available,
+        "use_live_transcription": not GroqTranscriptionProvider(settings).available,
+    }
     if period:
         response["welcome_text"] = WELCOME_MESSAGES[period]
     return response
@@ -96,6 +101,7 @@ def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> 
 async def transcribe(
     user: Annotated[User, Depends(current_user)],
     audio: Annotated[UploadFile, File()],
+    speech_start_ms: Annotated[int, Form(ge=0, le=MAX_AUDIO_SECONDS * 1000)] = 0,
 ) -> dict[str, str]:
     content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
     if content_type not in AUDIO_FORMATS:
@@ -106,7 +112,16 @@ async def transcribe(
     if not recording:
         raise HTTPException(status_code=422, detail="No audio was recorded. Please try again.")
     try:
-        text = await run_in_threadpool(VoskSpeechProvider().transcribe_audio, recording, content_type)
+        provider = GroqTranscriptionProvider(get_settings())
+        if provider.available:
+            pcm = await run_in_threadpool(VoskSpeechProvider.decode_audio, recording, AUDIO_FORMATS[content_type], speech_start_ms)
+            try:
+                return {"text": await provider.transcribe_pcm(pcm)}
+            except httpx.HTTPStatusError as error:
+                logger.warning("Groq transcription failed with status %s", error.response.status_code)
+            except (TimeoutError, httpx.HTTPError, ValueError) as error:
+                logger.warning("Groq transcription failed: %s", type(error).__name__)
+        text = await run_in_threadpool(VoskSpeechProvider().transcribe_audio, recording, content_type, speech_start_ms)
     except InvalidVoiceAudio as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from io import BytesIO
 from functools import lru_cache
 from pathlib import Path
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import tempfile
 from threading import BoundedSemaphore, Lock
 from urllib.parse import quote
+import wave
 
 import httpx
 
@@ -60,11 +62,11 @@ class VoskTranscription:
 
 
 class VoskSpeechProvider:
-    def transcribe_audio(self, audio: bytes, content_type: str) -> str:
+    def transcribe_audio(self, audio: bytes, content_type: str, speech_start_ms: int = 0) -> str:
         if not _transcription_slot.acquire(blocking=False):
             raise RuntimeError("Server transcription is busy")
         try:
-            pcm = self.decode_audio(audio, AUDIO_FORMATS[content_type])
+            pcm = self.decode_audio(audio, AUDIO_FORMATS[content_type], speech_start_ms)
             transcription = VoskTranscription()
             for offset in range(0, len(pcm), 8000):
                 transcription.accept(pcm[offset:offset + 8000])
@@ -73,7 +75,7 @@ class VoskSpeechProvider:
             _transcription_slot.release()
 
     @staticmethod
-    def decode_audio(audio: bytes, audio_format: str) -> bytes:
+    def decode_audio(audio: bytes, audio_format: str, speech_start_ms: int = 0) -> bytes:
         result = subprocess.run(
             [
                 "ffmpeg", "-v", "error", "-nostdin", "-threads", "1",
@@ -88,7 +90,37 @@ class VoskSpeechProvider:
         )
         if result.returncode or not result.stdout:
             raise InvalidVoiceAudio("This recording could not be read. Record your answer again.")
-        return result.stdout
+        pcm = result.stdout
+        offset = speech_start_ms * SAMPLE_RATE // 1000 * 2
+        return pcm[offset:] if 0 < offset <= len(pcm) - SAMPLE_RATE // 5 * 2 else pcm
+
+
+class GroqTranscriptionProvider:
+    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.api_key = settings.groq_api_key.get_secret_value().strip() if settings.groq_api_key else ""
+        self.available = settings.groq_transcription_enabled and bool(self.api_key)
+        self.transport = transport
+
+    async def transcribe_pcm(self, pcm: bytes) -> str:
+        if not self.available:
+            raise RuntimeError("Groq transcription is disabled")
+        audio = BytesIO()
+        with wave.open(audio, "wb") as wav_file:
+            wav_file.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+            wav_file.writeframes(pcm)
+        async with asyncio.timeout(4), httpx.AsyncClient(timeout=4, transport=self.transport) as client:
+            response = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                files={"file": ("answer.wav", audio.getvalue(), "audio/wav")},
+                data={"model": "whisper-large-v3-turbo", "response_format": "json", "language": "en", "temperature": "0"},
+            )
+            response.raise_for_status()
+        payload = response.json()
+        text = payload.get("text") if isinstance(payload, dict) else None
+        if not isinstance(text, str):
+            raise ValueError("Groq returned an invalid transcription")
+        return text.strip()
 
 
 class DeterministicTextToSpeechProvider:
