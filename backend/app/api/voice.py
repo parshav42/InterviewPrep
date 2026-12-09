@@ -141,6 +141,7 @@ async def transcribe_live(websocket: WebSocket) -> None:
         async with asyncio.timeout(MAX_AUDIO_SECONDS + 30):
             transcription = await run_in_threadpool(VoskTranscription)
             total_bytes = 0
+            next_progress = SAMPLE_RATE  # Half a second of 16-bit mono PCM.
             while True:
                 message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
@@ -156,6 +157,9 @@ async def transcribe_live(websocket: WebSocket) -> None:
                     await websocket.close(code=1008)
                     return
                 await run_in_threadpool(transcription.accept, pcm)
+                if total_bytes >= next_progress:
+                    await websocket.send_json({"processed_bytes": total_bytes})
+                    next_progress += SAMPLE_RATE
     except WebSocketDisconnect:
         return
     except (TimeoutError, RuntimeError, OSError) as error:

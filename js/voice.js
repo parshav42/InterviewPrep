@@ -5,7 +5,9 @@ const SPEECH_START_TIMEOUT_MS = 2500;
 const MAX_RECORDING_MS = 120000;
 const SPEECH_SAMPLE_MS = 50;
 const MIN_SPEECH_FRAMES = 4;
-const LIVE_TRANSCRIPTION_FINISH_MS = 2000;
+const STEADY_SOUND_MS = 350;
+const LIVE_TRANSCRIPTION_IDLE_MS = 2000;
+const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 8000;
 
 export class BrowserTextToSpeechProvider {
   constructor() {
@@ -154,8 +156,9 @@ class LiveTranscription {
       socket.onerror = () => this.stop();
       socket.onmessage = event => {
         try {
-          const { text } = JSON.parse(event.data);
-          this.stop(typeof text === 'string' ? text : '');
+          const { text, processed_bytes } = JSON.parse(event.data);
+          if (typeof text === 'string') this.stop(text);
+          else if (Number.isSafeInteger(processed_bytes) && this.finishTimer) this.waitForProgress();
         } catch {
           this.stop();
         }
@@ -183,16 +186,23 @@ class LiveTranscription {
   finish() {
     if (this.socket?.readyState !== WebSocket.OPEN) this.stop();
     if (!this.closed) {
-      this.finishTimer = setTimeout(() => this.stop(), LIVE_TRANSCRIPTION_FINISH_MS);
+      this.finishDeadline = setTimeout(() => this.stop(), LIVE_TRANSCRIPTION_MAX_FINISH_MS);
+      this.waitForProgress();
       this.node.port.postMessage('finish');
     }
     return this.result;
+  }
+
+  waitForProgress() {
+    clearTimeout(this.finishTimer);
+    this.finishTimer = setTimeout(() => this.stop(), LIVE_TRANSCRIPTION_IDLE_MS);
   }
 
   stop(text = '') {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.finishTimer);
+    clearTimeout(this.finishDeadline);
     this.node?.port.close();
     this.node?.disconnect();
     this.queuedAudio = [];
@@ -246,6 +256,9 @@ export class RecordedSpeechProvider {
     const samples = new Float32Array(analyser.fftSize);
     let activeFrames = 0;
     let noiseFloor = 0.003;
+    let referenceLevel = 0;
+    let levelChangedAt = performance.now();
+    let variedAboveNoise = false;
     this.activityTimer = setInterval(() => {
       if (recorder.state !== 'recording' || context.state !== 'running') return;
       analyser.getFloatTimeDomainData(samples);
@@ -253,8 +266,17 @@ export class RecordedSpeechProvider {
       for (const sample of samples) squareSum += sample * sample;
       const rms = Math.sqrt(squareSum / samples.length);
       const now = performance.now();
-      if (rms >= Math.max(0.009, noiseFloor * 2.5)) {
-        if (++activeFrames >= MIN_SPEECH_FRAMES || this.heardSpeech) {
+      const threshold = Math.max(0.009, noiseFloor * 1.8);
+      if (Math.abs(rms - referenceLevel) >= Math.max(0.0015, referenceLevel * 0.18)) {
+        if (rms >= threshold && referenceLevel >= threshold) variedAboveNoise = true;
+        referenceLevel = rms;
+        levelChangedAt = now;
+      }
+      // A fan can stay above the microphone threshold throughout an answer and its trailing pause.
+      const steadySound = now - levelChangedAt >= STEADY_SOUND_MS;
+      if (rms >= threshold && !steadySound) {
+        activeFrames += 1;
+        if (this.heardSpeech || (activeFrames >= MIN_SPEECH_FRAMES && variedAboveNoise)) {
           this.lastSpeechAt = now;
           if (!this.heardSpeech) {
             this.heardSpeech = true;
@@ -264,7 +286,8 @@ export class RecordedSpeechProvider {
         }
       } else {
         activeFrames = Math.max(0, activeFrames - 1);
-        noiseFloor = 0.96 * noiseFloor + 0.04 * rms;
+        variedAboveNoise = false;
+        noiseFloor = 0.9 * noiseFloor + 0.1 * rms;
       }
       if (this.heardSpeech && now - this.lastSpeechAt >= silenceMs) onSilence();
     }, SPEECH_SAMPLE_MS);

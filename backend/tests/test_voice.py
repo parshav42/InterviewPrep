@@ -46,10 +46,11 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
                 pass
         assert error.value.code == 1008
 
-    chunks = [b"\x00\x00" * 1600, b"\x01\x00" * 800]
+    chunks = [b"\x00\x00" * 1600] * 5
     with client.websocket_connect(url, headers={**headers, "Origin": "http://testserver"}) as socket:
         for chunk in chunks:
             socket.send_bytes(chunk)
+        assert socket.receive_json() == {"processed_bytes": sum(map(len, chunks))}
         socket.send_text("finish")
         assert socket.receive_json() == {"text": "My spoken answer."}
     assert accepted == chunks

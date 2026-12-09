@@ -166,8 +166,11 @@ test('question playback and microphone recording recover from browser speech fai
       stop() {}
     };
     window.__speakingIntoMic = false;
+    window.__steadyMicNoise = false;
+    let voiceFrame = 0;
     AnalyserNode.prototype.getFloatTimeDomainData = samples => {
-      samples.fill(window.__speakingIntoMic ? 0.06 : 0);
+      const voiceLevel = ++voiceFrame % 2 ? 0.07 : 0.045;
+      samples.fill(window.__speakingIntoMic ? voiceLevel : window.__steadyMicNoise ? 0.025 : 0);
     };
     const play = HTMLMediaElement.prototype.play;
     let blocked = false;
@@ -195,8 +198,10 @@ test('question playback and microphone recording recover from browser speech fai
       return;
     }
     socket.onMessage(message => {
-      if (message === 'finish') socket.send(JSON.stringify({ text: liveAnswer }));
-      else liveChunks.push(message);
+      if (message === 'finish') {
+        setTimeout(() => socket.send(JSON.stringify({ processed_bytes: 16000 })), 1200);
+        setTimeout(() => socket.send(JSON.stringify({ text: liveAnswer })), 2600);
+      } else liveChunks.push(message);
     });
   });
   await page.route('**/api/voice/transcribe', async route => {
@@ -247,8 +252,11 @@ test('question playback and microphone recording recover from browser speech fai
   await page.evaluate(() => { window.__speakingIntoMic = true; });
   await expect(page.locator('#stage-status')).toContainText('Listening to your answer');
   await expect.poll(() => liveChunks.length).toBeGreaterThan(chunksBeforeSpeaking);
-  const liveAnswered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
-  await page.evaluate(() => { window.__speakingIntoMic = false; });
+  const liveAnswered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST', { timeout: 7000 });
+  await page.evaluate(() => {
+    window.__steadyMicNoise = true;
+    window.__speakingIntoMic = false;
+  });
   const liveResponse = await liveAnswered;
   expect(liveResponse.ok(), await liveResponse.text()).toBeTruthy();
   expect(liveResponse.request().postDataJSON().answer_text).toBe(liveAnswer);
