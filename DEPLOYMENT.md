@@ -18,6 +18,8 @@ For the admin console, use the backend provider's shell and environment settings
 - **Render:** In the `interviewai-backend` service, open **Environment**, add `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD`, and redeploy. Open **Shell**, run `python scripts/seed.py`, then remove the two seed variables and redeploy or restart. Set `SEED_ADMIN_OLD_EMAIL` too if the existing account uses a different email.
 - **Railway:** In the `api` service shell, set `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, and optionally `SEED_ADMIN_OLD_EMAIL`, then run `python scripts/seed.py`.
 
+Render environment variables alone do not change the database; the seed script must run once. If your Render plan does not include Shell, you can run it from a trusted local machine using the Render PostgreSQL **external** connection string, if available. Install `backend/requirements.txt`, set `DATABASE_URL` to that connection string (use the `postgresql+psycopg://` scheme), set the `SEED_ADMIN_*` variables, and run `python3 backend/scripts/seed.py` from the repository root. Do not paste database or admin credentials into chat or commit them. Remove temporary seed variables from Render after use.
+
 The script updates an existing admin account's email and password and revokes existing sessions; otherwise it creates the account. The normal startup command runs migrations and starts the API.
 
 The Railway API also reads optional Razorpay credentials and the optional Brave Search key. If using Razorpay, set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` on Railway and set the webhook URL to the Railway API's `/api/payments/webhook` endpoint.
