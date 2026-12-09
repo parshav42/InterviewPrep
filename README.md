@@ -78,7 +78,7 @@ API health checks are available at <http://127.0.0.1:8002/health> and <http://12
 
 ## Voice interview
 
-The website starts listening after the question is spoken, transcribes as you speak, and submits your answer after a brief pause. Satish greets you, asks you to introduce yourself, and then asks about relevant experience. From question three, Groq uses your resume and recent answers to ask follow-ups at the selected difficulty. If Groq is slow or unavailable, the interviewer asks a prepared question. You can type if microphone access or speech recognition is unavailable.
+The website starts listening after the question is spoken, transcribes as you speak, and submits your answer after a brief pause. Satish asks you to introduce yourself, then builds the next question around a detail from your answer. Later follow-ups ask about your decisions, contributions, and results at the selected difficulty. If Groq is slow or unavailable, the interviewer uses a related prompt or moves to the next prepared topic. You can type if microphone access or speech recognition is unavailable.
 
 ## Run checks
 

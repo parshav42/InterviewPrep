@@ -1,12 +1,13 @@
 import asyncio
 from dataclasses import replace
 import logging
+import re
 from textwrap import shorten
 from typing import Any
 
 import httpx
 
-from app.schemas.ai import AnswerEvaluation, CandidateProfile, FinalFeedback, JobAnalysis, QuestionBatch, QuestionBatchDraft, QuestionDraft, QuestionOutput
+from app.schemas.ai import AnswerEvaluation, CandidateProfile, FinalFeedback, JobAnalysis, LiveFollowupQuestion, QuestionBatch, QuestionBatchDraft, QuestionDraft, QuestionOutput
 from app.services.interview_playbook import InterviewPlaybook
 from app.services.llm.base import LLMProvider, LLMResult
 from app.services.llm.interview_prompts import INTERVIEWER_IDENTITY, LIVE_FOLLOWUP_PROMPT, QUESTION_PROMPT, interview_format, interview_guidance, question_category
@@ -120,13 +121,21 @@ class StructuredLLMService:
         )
 
     async def generate_live_followup(
-        self, context: str, *, interview_type: str, difficulty: str,
+        self, context: str, *, answer: str, interview_type: str, difficulty: str,
     ) -> tuple[QuestionOutput, LLMResult]:
         result = await self.provider.generate([
             {"role": "system", "content": f"{LIVE_FOLLOWUP_PROMPT}\n\n{interview_guidance(interview_type, difficulty)}"},
             {"role": "user", "content": context},
         ], response_format={"type": "json_object"}, max_completion_tokens=384)
-        question = self._question_for_interview(parse_structured(result.text, QuestionOutput), interview_type, difficulty)
+        draft = parse_structured(result.text, LiveFollowupQuestion)
+        question = self._question_for_interview(draft, interview_type, difficulty)
+        detail = re.findall(r"\w+", draft.answer_detail.casefold())
+        connection = " " + " ".join(detail) + " "
+        if not set(detail) - {"a", "an", "and", "i", "it", "my", "the", "this", "to", "we", "you", "your"} or any(
+            connection not in " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
+            for text in (answer, question.question)
+        ):
+            raise ValueError("The follow-up must use a detail from the latest answer")
         if len(question.question.split()) > 40 or (
             question.category != "Coding" and not question.question.endswith("?")
         ):

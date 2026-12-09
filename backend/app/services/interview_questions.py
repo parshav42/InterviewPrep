@@ -1,3 +1,5 @@
+import re
+
 from app.services.llm.interview_prompts import interview_format
 
 
@@ -80,6 +82,47 @@ QUESTION_FOUR = {
     },
 }
 
+ANSWER_TOPICS = {
+    "machine learning": r"machine learning|ml (?:pipeline|model)s?|training data",
+    "event queues": r"(?:message |event )?queues?|kafka|rabbitmq",
+    "database work": r"databases?|sql|postgres(?:ql)?|query plans?|database transactions?",
+    "API work": r"apis?|fastapi|rest endpoints?",
+    "testing": r"integration tests?|unit tests?|testing|test coverage",
+    "production reliability": r"production services?|reliability|unreliable services?",
+    "teamwork": r"teamwork|teammates?|collaboration",
+}
+SPECIFIC_EXPERIENCE = re.compile(r"\bi (?:built|created|designed|developed|implemented|led|tested|worked on|wrote)\b", re.IGNORECASE)
+
+CODING_FOLLOWUPS = {
+    "machine learning": (
+        "Write a function that takes two equal-length lists of predicted and actual labels "
+        "and returns the number of matching pairs."
+    ),
+    "event queues": "Write a function that counts how many times each event ID appears in a list.",
+    "database work": (
+        "Write an SQL query that uses a table named orders with a customer_id column "
+        "to count the orders for each customer."
+    ),
+}
+
+FOLLOWUP_PROBES = {
+    "technical": (
+        "what decision did you make about how to approach it?",
+        "how did you check whether your approach worked?",
+        "what would you change if you did it again?",
+    ),
+    "hr": (
+        "which skill from that experience would you bring to this role?",
+        "what did you learn about the kind of work you want to do?",
+        "how did you communicate your progress to other people?",
+    ),
+    "behavioral": (
+        "what did you personally do in that situation?",
+        "what changed as a result of your actions?",
+        "what would you do differently in a similar situation?",
+    ),
+}
+
 
 def ready_question(interview_type: str, difficulty: str, number: int, role: str) -> tuple[str, str]:
     if 1 <= number <= OPENING_QUESTION_COUNT:
@@ -89,3 +132,32 @@ def ready_question(interview_type: str, difficulty: str, number: int, role: str)
     if number == 4:
         text = QUESTION_FOUR[category.casefold()].get(difficulty.casefold(), text)
     return category, text.format(role=role)
+
+
+def related_question(
+    answer: str, *, number: int, category: str, difficulty: str, role: str, asked: list[str],
+) -> str | None:
+    topic = next((label for label, pattern in ANSWER_TOPICS.items() if re.search(rf"\b(?:{pattern})\b", answer, re.IGNORECASE)), None)
+    reference = f"You mentioned {topic}. " if topic else ""
+    category = category.casefold()
+    if category == "coding":
+        task = CODING_FOLLOWUPS.get(topic)
+        if task and not any(text.endswith(task) for text in asked):
+            return reference + task
+        return None
+    if number == 2:
+        if topic and SPECIFIC_EXPERIENCE.search(answer):
+            return f"{reference}What was one decision you personally made in that work?"
+        if topic:
+            return f"{reference}Could you walk me through one experience in that area that prepared you for {role}?"
+        return f"Building on what you just shared, could you walk me through one experience that prepared you for {role}?"
+
+    probes = FOLLOWUP_PROBES.get(category, ())
+    if category == "technical" and difficulty.casefold() == "advanced":
+        probes = ("what was the hardest trade-off you had to make?", *probes)
+    for probe in probes:
+        if not any(text.casefold().endswith(probe) for text in asked):
+            if topic:
+                return reference + probe[0].upper() + probe[1:]
+            return "Thinking about what you just shared, " + probe
+    return None

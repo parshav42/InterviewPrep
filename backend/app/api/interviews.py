@@ -23,7 +23,7 @@ from app.services.usage_service import record_ai_usage
 from app.middleware.llm_rate_limit import check_llm_rate_limit
 from app.core.config import get_settings
 from app.services.credit_service import debit_interviews
-from app.services.interview_questions import INTERVIEW_CLOSING_TEXT, OPENING_QUESTION_COUNT, ready_question
+from app.services.interview_questions import INTERVIEW_CLOSING_TEXT, OPENING_QUESTION_COUNT, ready_question, related_question
 
 router = APIRouter(prefix="/api/interviews", tags=["interviews"])
 logger = logging.getLogger(__name__)
@@ -110,9 +110,13 @@ def _jaccard_similarity(left: str, right: str) -> float:
     return len(intersection) / len(union)
 
 
+def interview_role(interview: Interview, user: User, db: Session) -> str | None:
+    job = db.get(Job, interview.job_id) if interview.job_id else None
+    return job.title if job else user.target_role
+
+
 def ready_interview_question(interview: Interview, user: User, db: Session, number: int) -> InterviewQuestion:
-    job = db.get(Job, interview.job_id) if interview.job_id and number == 2 else None
-    title = job.title if job else user.target_role
+    title = interview_role(interview, user, db) if number == 2 else user.target_role
     role = f"the {title} role" if title else "this role"
     category, question = ready_question(interview.interview_type, interview.difficulty, number, role)
     return InterviewQuestion(
@@ -499,8 +503,8 @@ async def live_followup(
         .where(InterviewQuestion.interview_id == interview.id, InterviewQuestion.question_number <= current.question_number)
         .order_by(InterviewQuestion.question_number)
     ).all()
-    recent_answers = [text[:360] for _, text in turns if text][-2:]
-    job = db.get(Job, interview.job_id) if interview.job_id else None
+    recent_turns = [f"Q: {question[:200]}\nA: {text[:360]}" for question, text in turns if text][-2:]
+    turn_history = "\n".join(recent_turns) or "[none]"
     resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
     resume_details = {
         key: value for key, value in (resume.parsed_profile_json or {}).items()
@@ -510,13 +514,17 @@ async def live_followup(
         }
         and value
     } if resume and not resume.deleted_at else {}
+    latest_answer = answer[:1600]
+    answer_mode = "written code" if planned.category.casefold() == "coding" else "spoken answer"
     context = (
-        f"Role: {job.title if job else user.target_role or 'the target role'}\n"
+        f"Role: {interview_role(interview, user, db) or 'the target role'}\n"
+        f"Next question number: {next_number}\n"
         f"Latest question: {current.question_text[:600]}\n"
-        f"Latest answer: {answer[:1600] or '[candidate skipped]'}\n"
-        f"Earlier answers: {' | '.join(recent_answers) or '[none]'}\n"
+        f"Latest answer: {latest_answer}\n"
+        f"Earlier turns:\n{turn_history}\n"
         f"Resume details: {json.dumps(resume_details, ensure_ascii=False)[:1600]}\n"
-        f"Prepared next question ({planned.category}): {planned.question_text[:600]}\n"
+        f"Planned answer mode: {answer_mode}\n"
+        f"Prepared topic: {planned.question_text[:600]}\n"
         f"Already asked: {' | '.join(text[:200] for text, _ in turns[-8:])}"
     )
     interview_type, difficulty = interview.interview_type, interview.difficulty
@@ -525,10 +533,10 @@ async def live_followup(
     try:
         async with asyncio.timeout(get_settings().interview_followup_timeout_seconds):
             draft, result = await get_structured_llm_service().generate_live_followup(
-                context, interview_type=interview_type, difficulty=difficulty,
+                context, answer=latest_answer, interview_type=interview_type, difficulty=difficulty,
             )
     except (TimeoutError, ValueError, LLMProviderError) as error:
-        logger.info("Using a prepared interview question after live follow-up failed (%s)", type(error).__name__)
+        logger.info("Live follow-up unavailable (%s)", type(error).__name__)
         return None
     if any(_jaccard_similarity(draft.question, text) > 0.8 for text, _ in turns):
         return None
@@ -558,7 +566,8 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
         raise HTTPException(status_code=409, detail="Interview duration has expired")
 
     is_code = question.category.casefold() == "coding"
-    skipped = payload.skipped or not answer_text or (not is_code and classify_answer(answer_text) == "skip")
+    answer_kind = "normal" if is_code else classify_answer(answer_text)
+    skipped = payload.skipped or not answer_text or answer_kind == "skip"
     if not skipped and not is_code and normalized_text(answer_text) == normalized_text(question.question_text):
         raise HTTPException(status_code=422, detail="Please provide a substantive answer before continuing.")
 
@@ -566,9 +575,10 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
     question_id, user_id = question.id, user.id
     next_number = question.question_number + 1
     settings = get_settings()
+    followup_answer = "" if skipped or (answer_kind == "give_up" and len(answer_text.split()) < 6) else answer_text
     followup = None
-    if settings.llm_provider == "groq" and OPENING_QUESTION_COUNT < next_number <= settings.max_interview_questions:
-        followup = await live_followup(db, interview, user, question, "" if skipped else answer_text)
+    if followup_answer and settings.llm_provider == "groq" and next_number <= settings.max_interview_questions:
+        followup = await live_followup(db, interview, user, question, followup_answer)
         if not lock_interview(db, interview_id, user_id=user_id):
             raise HTTPException(status_code=404, detail="Interview not found")
         db.refresh(interview)
@@ -593,11 +603,24 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
     else:
         mark_complete(interview)
 
-    if followup:
-        draft, result = followup
-        if (draft.category == "Coding") == (next_question.category == "Coding"):
+    draft, result = followup or (None, None)
+    if next_question is not None and followup_answer:
+        if draft and (draft.category == "Coding") == (next_question.category.casefold() == "coding"):
             next_question.question_text = draft.question
             next_question.category = draft.category
+        else:
+            asked = list(db.scalars(select(InterviewQuestion.question_text).where(
+                InterviewQuestion.interview_id == interview_id, InterviewQuestion.question_number < next_number,
+            )))
+            title = interview_role(interview, user, db) if next_number == 2 else None
+            role = f"the {title} role" if title else "this role"
+            text = related_question(
+                followup_answer, number=next_number, category=next_question.category,
+                difficulty=interview.difficulty, role=role, asked=asked,
+            )
+            if text:
+                next_question.question_text = text
+    if result is not None:
         record_ai_usage(db, user_id=user_id, interview_id=interview_id, request_type="live_followup", result=result)
     else:
         db.commit()

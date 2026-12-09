@@ -93,6 +93,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
     expect(response.request().postDataJSON().answer_text).toBe(answers[index]);
     await expect(page.locator('.question-count')).toHaveText(`Question ${index + 2}`);
     if (index === 0) {
+      await expect(page.locator('.interviewer-card h1')).toContainText('production reliability');
       await expect(page.locator('.interviewer-card h1')).toContainText('one experience');
       await expect(page.locator('.interviewer-card h1')).toContainText('Backend Engineer');
     }

@@ -40,6 +40,7 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
     live_calls = []
     introduction = "I am a backend developer who enjoys improving unreliable services."
     spoken_answer = "I passed events into a queue and measured its latency before the release."
+    experience_question = "You mentioned unreliable services. Could you walk me through one service you improved?"
     live_question = "You mentioned a queue. Write a function that counts how many times each event ID appears in a list."
     settings = get_settings()
     for name, value in {
@@ -72,13 +73,27 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
             assert "Role: Backend Engineer" in context
             assert "Selected difficulty: Intermediate" in payload["messages"][0]["content"]
             live_calls.append(context)
-            if len(live_calls) > 1:
+            if len(live_calls) == 1:
+                assert f"Latest answer: {introduction}" in context
+                assert "Next question number: 2" in context
+                assert "Earlier turns:\n[none]" in context
+                assert "Planned answer mode: spoken answer" in context
+                question, category, detail = experience_question, "Technical", "unreliable services"
+            elif len(live_calls) == 2:
+                assert f"Latest question: {experience_question}" in context
+                assert f"Latest answer: {spoken_answer}" in context
+                assert f"A: {introduction}" in context
+                assert "Planned answer mode: written code" in context
+                question, category, detail = live_question, "Coding", "queue"
+            elif len(live_calls) == 3:
                 await asyncio.sleep(2)
                 pytest.fail("The interview should fall back before Groq times out upstream")
-            assert f"Latest answer: {spoken_answer}" in context
-            assert f"Earlier answers: {introduction}" in context
+            else:
+                question, category, detail = "How did you configure Kubernetes?", "Technical", "Kubernetes"
             assert 'Resume details: {"skills":' in context and '"Python"' in context
-            content = json.dumps({"question": live_question, "category": "Coding", "difficulty": "Intermediate"})
+            content = json.dumps({
+                "question": question, "category": category, "difficulty": "Intermediate", "answer_detail": detail,
+            })
         else:
             content = (await MockLLMProvider().generate(payload["messages"])).text
         return httpx.Response(200, json={
@@ -112,8 +127,12 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
         saved = client.post(f"{interview}/answer", headers=headers, json={"question_id": intro["id"], "answer_text": introduction})
         assert saved.status_code == 200
         experience = saved.json()["next_question"]
-        assert experience["question_number"] == 2 and not live_calls
-        assert "one experience" in experience["question_text"] and "Backend Engineer" in experience["question_text"]
+        assert (experience["question_number"], experience["answer_mode"]) == (2, "speech")
+        if provider_name == "groq":
+            assert experience["question_text"] == experience_question
+        else:
+            assert "production reliability" in experience["question_text"]
+            assert "Backend Engineer" in experience["question_text"] and not live_calls
         answer = client.post(f"{interview}/answer", headers=headers, json={
             "question_id": experience["id"],
             "answer_text": spoken_answer,
@@ -124,13 +143,26 @@ def test_hosted_provider_handles_interview_workflow(client, monkeypatch, provide
             assert third["question_number"] == 3 and third["question_text"] == live_question and third["answer_mode"] == "code"
             assert client.get(f"{interview}/questions/current", headers=headers).json() == third
             replay = client.post(f"{interview}/answer", headers=headers, json={"question_id": experience["id"], "answer_text": spoken_answer})
-            assert replay.json()["next_question"] == third and len(live_calls) == 1
-            timed_out = client.post(f"{interview}/answer", headers=headers, json={"question_id": third["id"], "skipped": True})
-            assert timed_out.status_code == 200 and len(live_calls) == 2
-            assert "Latest answer: [candidate skipped]" in live_calls[-1]
-            assert timed_out.json()["next_question"]["question_number"] == 4
-            assert timed_out.json()["next_question"]["question_text"] == "How would you find the cause of slow database transactions?"
-            assert client.get(f"{interview}/questions/current", headers=headers).json() == timed_out.json()["next_question"]
+            assert replay.json()["next_question"] == third and len(live_calls) == 2
+            timed_out = client.post(f"{interview}/answer", headers=headers, json={
+                "question_id": third["id"], "answer_text": "# Count each event in the queue\nreturn counts",
+            })
+            assert timed_out.status_code == 200 and len(live_calls) == 3
+            fourth = timed_out.json()["next_question"]
+            assert fourth["question_number"] == 4 and "event queues" in fourth["question_text"]
+            assert client.get(f"{interview}/questions/current", headers=headers).json() == fourth
+
+            ungrounded = client.post(f"{interview}/answer", headers=headers, json={
+                "question_id": fourth["id"], "answer_text": "I measured the delay for SQL updates and compared the query plans.",
+            })
+            assert ungrounded.status_code == 200 and len(live_calls) == 4
+            fifth = ungrounded.json()["next_question"]
+            assert fifth["question_number"] == 5 and "database work" in fifth["question_text"]
+            skipped = client.post(f"{interview}/answer", headers=headers, json={"question_id": fifth["id"], "skipped": True})
+            assert skipped.status_code == 200 and len(live_calls) == 4
+        else:
+            third = answer.json()["next_question"]
+            assert third["answer_mode"] == "code" and "event queues" in third["question_text"]
         assert client.post(f"{interview}/end", headers=headers).status_code == 200
         assert client.get(interview, headers=headers).json()["final_feedback_json"]["summary"]
         with SessionLocal() as db:

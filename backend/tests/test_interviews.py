@@ -222,7 +222,7 @@ def test_interview_asks_multiple_questions(client, monkeypatch):
         if answer_number == 0:
             assert question["question_text"] == "Could you tell me a little about yourself?"
         elif answer_number == 1:
-            assert "one experience from your work, studies, or projects" in question["question_text"]
+            assert "Building on what you just shared" in question["question_text"]
         if answer_number < 2:
             assert question["answer_mode"] == "speech"
         assert question["question_text"] not in question_texts
@@ -568,7 +568,8 @@ def test_saved_role_is_used_for_new_interviews_and_codes_are_graded(client):
     })
     assert response.status_code == 200
     experience = response.json()["next_question"]
-    assert experience["question_number"] == 2 and "Backend Engineer" in experience["question_text"]
+    assert experience["question_number"] == 2
+    assert experience["question_text"] == "You mentioned database work. What was one decision you personally made in that work?"
     response = client.post(f"{second_path}/answer", headers=owner, json={"question_id": experience["id"], "skipped": True})
     assert response.status_code == 200
     coding = response.json()["next_question"]

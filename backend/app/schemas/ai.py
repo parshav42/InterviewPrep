@@ -51,6 +51,10 @@ class QuestionOutput(BaseModel):
     rationale: str = Field(default="", max_length=2000)
 
 
+class LiveFollowupQuestion(QuestionOutput):
+    answer_detail: str = Field(min_length=2, max_length=80)
+
+
 class QuestionDraft(BaseModel):
     source: Literal["local", "public_web"]
     public_search_topic: str | None = Field(max_length=96)
