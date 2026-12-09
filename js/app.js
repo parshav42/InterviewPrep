@@ -1,6 +1,6 @@
-import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-13';
+import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-14';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-14';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-15';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -848,18 +848,15 @@ async function submitRecordedAnswer() {
   setRealtimeState('PROCESSING_ANSWER', 'Transcribing your answer…');
   updateRealtimeTranscript();
   try {
-    const capture = state.pendingRecording
-      ? { recording: state.pendingRecording }
-      : await state.recordedSpeech.finish();
+    const capture = state.pendingRecording || await state.recordedSpeech.finish();
     if (state.transcriptionRequest !== controller) return;
-    const recording = capture?.recording;
-    state.pendingRecording = recording;
+    state.pendingRecording = capture?.recording?.size ? capture : null;
     let transcript = capture?.transcript?.trim();
-    if (!transcript && recording?.size) {
+    if (!transcript && state.pendingRecording) {
       updateRealtimeStatus('Transcribing the saved recording…');
       const timeout = setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS);
       try {
-        const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(recording, controller.signal), controller.signal);
+        const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(capture, controller.signal), controller.signal);
         transcript = result.text;
       } finally {
         clearTimeout(timeout);
@@ -877,7 +874,7 @@ async function submitRecordedAnswer() {
   } catch (error) {
     if (state.transcriptionRequest !== controller) return;
     state.processingAnswer = false;
-    if ([413, 415, 422].includes(error.status) || !state.pendingRecording?.size) {
+    if ([413, 415, 422].includes(error.status) || !state.pendingRecording) {
       state.pendingRecording = null;
       beginListening();
     } else {
@@ -1035,6 +1032,7 @@ async function initializeRealtimeInterview() {
     .then(voiceSettings => {
       if (state.view !== 'interview' || state.interviewId !== id) return;
       if (voiceSettings?.use_server_synthesis) state.textToSpeech.preferServer = true;
+      if (voiceSettings?.use_live_transcription === false) state.recordedSpeech.useLiveTranscription = false;
       if (voiceSettings?.welcome_text) {
         state.welcomeText = voiceSettings.welcome_text;
         const welcome = document.querySelector('#interview-welcome');

@@ -90,9 +90,10 @@ export const voiceApi = {
     if (!response.headers.get('Content-Type')?.startsWith('audio/')) throw new Error('The server did not return question audio.');
     return response.blob();
   },
-  transcribe(audio, signal) {
+  transcribe({ recording, speechStartMs }, signal) {
     const body = new FormData();
-    body.append('audio', audio, 'answer');
+    body.append('audio', recording, 'answer');
+    if (speechStartMs > 0) body.append('speech_start_ms', String(speechStartMs));
     return api('/api/voice/transcribe', { method: 'POST', body, signal });
   },
 };

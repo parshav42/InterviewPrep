@@ -1,4 +1,4 @@
-import { voiceApi } from './api.js?v=workspace-13';
+import { voiceApi } from './api.js?v=workspace-14';
 
 const SPEECH_TAIL_DELAY_MS = 500;
 const SPEECH_START_TIMEOUT_MS = 2500;
@@ -6,6 +6,7 @@ const MAX_RECORDING_MS = 120000;
 const SPEECH_SAMPLE_MS = 50;
 const MIN_SPEECH_FRAMES = 4;
 const STEADY_SOUND_MS = 350;
+const RECORDING_PRE_ROLL_MS = 1500;
 const LIVE_TRANSCRIPTION_IDLE_MS = 2000;
 const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 8000;
 
@@ -212,6 +213,8 @@ class LiveTranscription {
 }
 
 export class RecordedSpeechProvider {
+  useLiveTranscription = true;
+
   get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
 
@@ -242,6 +245,7 @@ export class RecordedSpeechProvider {
     recorder.start();
     this.remainingMs = MAX_RECORDING_MS;
     this.heardSpeech = false;
+    this.speechStartMs = 0;
     this.onLimit = () => (this.heardSpeech ? onSilence : onIdleLimit)();
     this.armLimit();
 
@@ -251,8 +255,10 @@ export class RecordedSpeechProvider {
     analyser.fftSize = 2048;
     this.audioSource = context.createMediaStreamSource(stream);
     this.audioSource.connect(analyser);
-    this.liveTranscription = new LiveTranscription();
-    this.liveTranscription.start(context, this.audioSource);
+    if (this.useLiveTranscription) {
+      this.liveTranscription = new LiveTranscription();
+      this.liveTranscription.start(context, this.audioSource);
+    }
     const samples = new Float32Array(analyser.fftSize);
     let activeFrames = 0;
     let noiseFloor = 0.003;
@@ -280,6 +286,8 @@ export class RecordedSpeechProvider {
           this.lastSpeechAt = now;
           if (!this.heardSpeech) {
             this.heardSpeech = true;
+            const elapsed = MAX_RECORDING_MS - this.remainingMs + now - this.recordingStartedAt;
+            this.speechStartMs = Math.max(0, Math.floor(elapsed - RECORDING_PRE_ROLL_MS));
             this.liveTranscription?.begin();
             onSpeech();
           }
@@ -340,9 +348,10 @@ export class RecordedSpeechProvider {
     if (this.recorder !== recorder) return null;
     this.stopMonitoring();
     if (recorder.state !== 'inactive') recorder.stop();
+    const speechStartMs = this.speechStartMs;
     const recording = await finished;
     if (this.recorder === recorder) this.recorder = null;
-    return { recording, transcript };
+    return { recording, transcript, speechStartMs };
   }
 
   stop() {
