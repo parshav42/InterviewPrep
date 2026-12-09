@@ -1,6 +1,10 @@
 import asyncio
+from email import policy
+from email.parser import BytesParser
+from io import BytesIO
 import json
 from uuid import UUID
+import wave
 
 import httpx
 import pytest
@@ -13,7 +17,7 @@ from app.db.database import SessionLocal
 from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
 from tests.session_helpers import auth_headers, login_account, register_account, session_headers
-from app.services.voice_service import DeterministicTextToSpeechProvider, ElevenLabsTextToSpeechProvider
+from app.services.voice_service import DeterministicTextToSpeechProvider, ElevenLabsTextToSpeechProvider, GroqTranscriptionProvider
 
 
 def test_server_text_to_speech_returns_wav():
@@ -56,6 +60,61 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
     assert accepted == chunks
 
 
+def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client, monkeypatch):
+    settings = get_settings().model_copy(update={"groq_api_key": SecretStr("test-groq-key")})
+    monkeypatch.setattr(voice, "get_settings", lambda: settings)
+    samples = b"\x01\x00" * 8000
+    audio = BytesIO()
+    with wave.open(audio, "wb") as wav_file:
+        wav_file.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav_file.writeframes(b"\x00\x00" * 16000 + samples)
+    calls = []
+    local = []
+    upstream_status = 200
+
+    def groq(request):
+        calls.append(request)
+        body = BytesParser(policy=policy.default).parsebytes(
+            f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode() + request.content,
+        )
+        parts = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True) for part in body.iter_parts()}
+        with wave.open(BytesIO(parts["file"]), "rb") as wav_file:
+            assert wav_file.readframes(wav_file.getnframes()) == samples
+        assert request.headers["Authorization"] == "Bearer test-groq-key"
+        assert parts["model"] == b"whisper-large-v3-turbo"
+        return httpx.Response(upstream_status, json={"text": "Cloud transcript"})
+
+    def transcribe_locally(self, recording, content_type, speech_start_ms):
+        local.append(speech_start_ms)
+        assert self.decode_audio(recording, voice.AUDIO_FORMATS[content_type], speech_start_ms) == samples
+        return "Local transcript"
+
+    monkeypatch.setattr(voice, "GroqTranscriptionProvider", lambda settings: GroqTranscriptionProvider(
+        settings, transport=httpx.MockTransport(groq),
+    ))
+    monkeypatch.setattr(voice.VoskSpeechProvider, "transcribe_audio", transcribe_locally)
+    headers = auth_headers(client, "optional-transcription@example.com")
+
+    def transcribe(offset=1000):
+        return client.post("/api/voice/transcribe", headers=headers, data={"speech_start_ms": offset}, files={
+            "audio": ("answer.wav", audio.getvalue(), "audio/wav"),
+        })
+
+    assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is True
+    assert transcribe().json() == {"text": "Local transcript"}
+    assert local == [1000] and not calls
+
+    settings.groq_transcription_enabled = True
+    assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is False
+    assert transcribe().json() == {"text": "Cloud transcript"}
+    assert local == [1000] and len(calls) == 1
+    assert transcribe(-1).status_code == 422
+
+    upstream_status = 429
+    assert transcribe().json() == {"text": "Local transcript"}
+    assert local == [1000, 1000] and len(calls) == 2
+
+
 def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monkeypatch):
     settings = get_settings().model_copy(update={
         "elevenlabs_api_key": SecretStr("test-voice-key"),
@@ -81,12 +140,12 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
 
     _, other = register("other-voice@example.com")
     user_id, owner = register("owner-voice@example.com")
-    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": False}
+    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": False, "use_live_transcription": True}
     monkeypatch.setattr(voice, "get_settings", lambda: settings)
     monkeypatch.setattr(voice, "ElevenLabsTextToSpeechProvider", lambda settings: ElevenLabsTextToSpeechProvider(
         settings, transport=httpx.MockTransport(elevenlabs),
     ))
-    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": True}
+    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": True, "use_live_transcription": True}
     for period in ("morning", "afternoon", "evening"):
         settings_response = client.get("/api/voice/settings", headers=owner, params={"period": period})
         assert settings_response.json()["welcome_text"].startswith(f"Good {period}!")

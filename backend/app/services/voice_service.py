@@ -97,8 +97,11 @@ class VoskSpeechProvider:
 
 class GroqTranscriptionProvider:
     def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self.api_key = settings.groq_api_key.get_secret_value().strip() if settings.groq_api_key else ""
-        self.available = settings.groq_transcription_enabled and bool(self.api_key)
+        self.api_key = (
+            settings.groq_api_key.get_secret_value().strip()
+            if settings.groq_transcription_enabled and settings.groq_api_key else ""
+        )
+        self.available = bool(self.api_key)
         self.transport = transport
 
     async def transcribe_pcm(self, pcm: bytes) -> str:
@@ -106,7 +109,9 @@ class GroqTranscriptionProvider:
             raise RuntimeError("Groq transcription is disabled")
         audio = BytesIO()
         with wave.open(audio, "wb") as wav_file:
-            wav_file.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(SAMPLE_RATE)
             wav_file.writeframes(pcm)
         async with asyncio.timeout(4), httpx.AsyncClient(timeout=4, transport=self.transport) as client:
             response = await client.post(

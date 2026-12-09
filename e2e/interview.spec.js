@@ -257,6 +257,7 @@ test('question playback and microphone recording recover from browser speech fai
   expect(response.request().postDataJSON().answer_text).toBe(answer);
   expect(audioUploads).toHaveLength(2);
   expect(audioUploads[0].includes('Content-Type: audio/webm')).toBeTruthy();
+  expect(audioUploads[0].includes('name="speech_start_ms"')).toBeTruthy();
   expect(audioUploads[0].length).toBeGreaterThan(500);
   expect(audioUploads[1].length).toBe(audioUploads[0].length);
   await expect(page.locator('.question-count')).toHaveText('Question 2');
