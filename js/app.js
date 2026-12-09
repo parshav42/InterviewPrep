@@ -613,9 +613,11 @@ function setRealtimeState(nextState, statusText) {
 
 function updateRealtimeTranscript() {
   const transcript = document.querySelector('#live-transcript-text');
-  if (transcript) transcript.textContent = spokenAnswer() || (state.interviewState === 'PROCESSING_ANSWER'
-    ? 'Processing your answer…'
-    : 'Speak when you’re ready. Pause briefly to finish.');
+  if (!transcript) return;
+  let hint = 'Speak when you’re ready. Pause briefly to finish.';
+  if (state.interviewState === 'PROCESSING_ANSWER') hint = 'Processing your answer…';
+  else if (state.retryVoiceAnswer && state.pendingRecording) hint = 'Select Retry answer to send your recording again, or type your answer.';
+  transcript.textContent = spokenAnswer() || hint;
 }
 
 function clearSilenceTimer() { if (state.silenceTimer) { clearTimeout(state.silenceTimer); state.silenceTimer = null; } }
@@ -840,7 +842,6 @@ async function submitRecordedAnswer() {
       || (state.micPaused && !state.pendingRecording)) return;
   const controller = new AbortController();
   state.transcriptionRequest = controller;
-  const timeout = setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS);
   clearSilenceTimer();
   state.processingAnswer = true;
   state.retryVoiceAnswer = false;
@@ -855,8 +856,14 @@ async function submitRecordedAnswer() {
     state.pendingRecording = recording;
     let transcript = capture?.transcript?.trim();
     if (!transcript && recording?.size) {
-      const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(recording, controller.signal), controller.signal);
-      transcript = result.text;
+      updateRealtimeStatus('Transcribing the saved recording…');
+      const timeout = setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS);
+      try {
+        const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(recording, controller.signal), controller.signal);
+        transcript = result.text;
+      } finally {
+        clearTimeout(timeout);
+      }
     }
     if (state.transcriptionRequest !== controller) return;
     state.pendingRecording = null;
@@ -877,10 +884,10 @@ async function submitRecordedAnswer() {
       state.retryVoiceAnswer = true;
       setRealtimeState('LISTENING', 'Your recording is ready to retry.');
     }
+    updateRealtimeTranscript();
     const message = controller.signal.aborted ? 'Transcription timed out. Please retry.' : normalizeApiError(error);
     showToast('Could not transcribe your answer', message);
   } finally {
-    clearTimeout(timeout);
     if (state.transcriptionRequest === controller) state.transcriptionRequest = null;
   }
 }

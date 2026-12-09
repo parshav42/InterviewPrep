@@ -191,6 +191,7 @@ test('question playback and microphone recording recover from browser speech fai
   const liveChunks = [];
   let liveConnections = 0;
   let liveAvailable = false;
+  let releaseSlowUpload;
   await page.routeWebSocket('**/api/voice/transcribe/live', socket => {
     liveConnections += 1;
     if (!liveAvailable) {
@@ -199,6 +200,18 @@ test('question playback and microphone recording recover from browser speech fai
     }
     socket.onMessage(message => {
       if (message === 'finish') {
+        if (liveConnections === 3) {
+          let bytes = 0;
+          const progress = setInterval(() => {
+            bytes += 16000;
+            socket.send(JSON.stringify({ processed_bytes: bytes }));
+          }, 1100);
+          setTimeout(() => {
+            clearInterval(progress);
+            socket.close();
+          }, 6200);
+          return;
+        }
         setTimeout(() => socket.send(JSON.stringify({ processed_bytes: 16000 })), 1200);
         setTimeout(() => socket.send(JSON.stringify({ text: liveAnswer })), 2600);
       } else liveChunks.push(message);
@@ -209,6 +222,7 @@ test('question playback and microphone recording recover from browser speech fai
     if (audioUploads.length === 1) {
       await route.fulfill({ status: 503, json: { detail: 'Could not transcribe your recording. Please retry.' } });
     } else {
+      if (audioUploads.length === 3) await new Promise(resolve => { releaseSlowUpload = resolve; });
       await route.fulfill({ json: { text: answer } });
     }
   });
@@ -262,6 +276,19 @@ test('question playback and microphone recording recover from browser speech fai
   expect(liveResponse.request().postDataJSON().answer_text).toBe(liveAnswer);
   expect(audioUploads).toHaveLength(2);
   await expect(page.locator('.question-count')).toHaveText('Question 3');
+
+  await expect(page.locator('#stage-status')).toContainText('submit automatically');
+  await page.evaluate(() => { window.__speakingIntoMic = true; });
+  await expect(page.locator('#stage-status')).toContainText('Listening to your answer');
+  await expect.poll(() => liveConnections).toBe(3);
+  await page.evaluate(() => { window.__speakingIntoMic = false; });
+  await expect.poll(() => Boolean(releaseSlowUpload)).toBe(true);
+  await page.clock.fastForward(10000);
+  await expect(page.locator('#stage-status')).toHaveText('Transcribing the saved recording…');
+  const recoveredAnswer = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
+  releaseSlowUpload();
+  expect((await recoveredAnswer).ok()).toBeTruthy();
+  await expect(page.locator('.question-count')).toHaveText('Question 4');
 });
 
 test('typed fallback, deadline, and practice data removal', async ({ page, request }) => {
