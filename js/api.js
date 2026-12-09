@@ -79,6 +79,11 @@ export async function api(path, options = {}) {
 
 export const voiceApi = {
   settings: (period, signal) => api(`/api/voice/settings?period=${period}`, { signal }),
+  openLiveTranscription() {
+    const url = new URL(apiUrl('/api/voice/transcribe/live'), window.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return new WebSocket(url);
+  },
   async synthesize(text, { questionId, interviewId, signal }) {
     const body = JSON.stringify({ text, question_id: questionId, interview_id: interviewId });
     const response = await apiResponse('/api/voice/synthesize', { method: 'POST', body, signal });

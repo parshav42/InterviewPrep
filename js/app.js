@@ -1,11 +1,12 @@
-import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-12';
+import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-13';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-12';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-13';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
-const ANSWER_SILENCE_TIMEOUT_MS = 1800;
-const INTERIM_ANSWER_SILENCE_TIMEOUT_MS = 2300;
+const ANSWER_SILENCE_TIMEOUT_MS = 1200;
+const INTERIM_ANSWER_SILENCE_TIMEOUT_MS = 1600;
+const TRANSCRIPTION_TIMEOUT_MS = 15000;
 const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const MIN_ANSWER_LENGTH = 10;
 const INTERVIEWER_NAME = 'Satish Khoche';
@@ -614,7 +615,7 @@ function updateRealtimeTranscript() {
   const transcript = document.querySelector('#live-transcript-text');
   if (transcript) transcript.textContent = spokenAnswer() || (state.interviewState === 'PROCESSING_ANSWER'
     ? 'Processing your answer…'
-    : 'Speak when you’re ready. Pause for about two seconds to finish.');
+    : 'Speak when you’re ready. Pause briefly to finish.');
 }
 
 function clearSilenceTimer() { if (state.silenceTimer) { clearTimeout(state.silenceTimer); state.silenceTimer = null; } }
@@ -839,23 +840,28 @@ async function submitRecordedAnswer() {
       || (state.micPaused && !state.pendingRecording)) return;
   const controller = new AbortController();
   state.transcriptionRequest = controller;
-  const timeout = setTimeout(() => controller.abort(), 60000);
+  const timeout = setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS);
   clearSilenceTimer();
   state.processingAnswer = true;
   state.retryVoiceAnswer = false;
   setRealtimeState('PROCESSING_ANSWER', 'Transcribing your answer…');
   updateRealtimeTranscript();
   try {
-    const recording = state.pendingRecording || await state.recordedSpeech.finish();
+    const capture = state.pendingRecording
+      ? { recording: state.pendingRecording }
+      : await state.recordedSpeech.finish();
     if (state.transcriptionRequest !== controller) return;
+    const recording = capture?.recording;
     state.pendingRecording = recording;
-    const result = recording?.size
-      ? await retryTransientVoiceRequest(() => voiceApi.transcribe(recording, controller.signal), controller.signal)
-      : null;
+    let transcript = capture?.transcript?.trim();
+    if (!transcript && recording?.size) {
+      const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(recording, controller.signal), controller.signal);
+      transcript = result.text;
+    }
     if (state.transcriptionRequest !== controller) return;
     state.pendingRecording = null;
     state.processingAnswer = false;
-    state.transcript = [state.transcript, result?.text].filter(Boolean).join(' ').trim();
+    state.transcript = [state.transcript, transcript].filter(Boolean).join(' ').trim();
     if (state.transcript) await submitVoiceAnswer();
     else {
       showToast('No speech detected', 'Try speaking again or type your answer.');

@@ -1,10 +1,11 @@
-import { voiceApi } from './api.js?v=workspace-12';
+import { voiceApi } from './api.js?v=workspace-13';
 
 const SPEECH_TAIL_DELAY_MS = 500;
 const SPEECH_START_TIMEOUT_MS = 2500;
 const MAX_RECORDING_MS = 120000;
 const SPEECH_SAMPLE_MS = 50;
 const MIN_SPEECH_FRAMES = 4;
+const LIVE_TRANSCRIPTION_FINISH_MS = 2000;
 
 export class BrowserTextToSpeechProvider {
   constructor() {
@@ -115,6 +116,91 @@ export class BrowserTextToSpeechProvider {
   }
 }
 
+class LiveTranscription {
+  constructor() {
+    this.queuedAudio = [];
+    this.result = new Promise(resolve => { this.resolve = resolve; });
+  }
+
+  async start(context, source) {
+    if (!context.audioWorklet || !window.AudioWorkletNode || !window.WebSocket || context.sampleRate < 16000) return;
+    try {
+      await context.audioWorklet.addModule(new URL('./voice-processor.js', import.meta.url));
+      if (this.closed) return;
+      const node = this.node = new AudioWorkletNode(context, 'voice-processor', {
+        channelCount: 1, channelCountMode: 'explicit',
+      });
+      node.onprocessorerror = () => this.stop();
+      node.port.onmessage = ({ data }) => this.sendAudio(data);
+      node.connect(context.destination);
+      source.connect(node);
+    } catch {
+      this.stop();
+    }
+  }
+
+  begin() {
+    if (this.closed || !this.node) {
+      this.stop();
+      return;
+    }
+    try {
+      const socket = this.socket = voiceApi.openLiveTranscription();
+      socket.onopen = () => {
+        for (const buffer of this.queuedAudio) socket.send(buffer);
+        this.queuedAudio = [];
+      };
+      socket.onclose = () => this.stop();
+      socket.onerror = () => this.stop();
+      socket.onmessage = event => {
+        try {
+          const { text } = JSON.parse(event.data);
+          this.stop(typeof text === 'string' ? text : '');
+        } catch {
+          this.stop();
+        }
+      };
+    } catch {
+      this.stop();
+    }
+  }
+
+  sendAudio(data) {
+    const socket = this.socket;
+    if (!socket) {
+      // Keep the start of speech while waiting for the microphone activity detector.
+      this.queuedAudio.push(data);
+      if (this.queuedAudio.length > 6) this.queuedAudio.shift();
+    } else if (socket.readyState === WebSocket.CONNECTING && data && this.queuedAudio.length < 25) {
+      this.queuedAudio.push(data);
+    } else if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 128000) {
+      socket.send(data ?? 'finish');
+    } else {
+      this.stop();
+    }
+  }
+
+  finish() {
+    if (this.socket?.readyState !== WebSocket.OPEN) this.stop();
+    if (!this.closed) {
+      this.finishTimer = setTimeout(() => this.stop(), LIVE_TRANSCRIPTION_FINISH_MS);
+      this.node.port.postMessage('finish');
+    }
+    return this.result;
+  }
+
+  stop(text = '') {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.finishTimer);
+    this.node?.port.close();
+    this.node?.disconnect();
+    this.queuedAudio = [];
+    this.resolve(text);
+    if (this.socket?.readyState < WebSocket.CLOSING) this.socket.close();
+  }
+}
+
 export class RecordedSpeechProvider {
   get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
@@ -155,6 +241,8 @@ export class RecordedSpeechProvider {
     analyser.fftSize = 2048;
     this.audioSource = context.createMediaStreamSource(stream);
     this.audioSource.connect(analyser);
+    this.liveTranscription = new LiveTranscription();
+    this.liveTranscription.start(context, this.audioSource);
     const samples = new Float32Array(analyser.fftSize);
     let activeFrames = 0;
     let noiseFloor = 0.003;
@@ -170,6 +258,7 @@ export class RecordedSpeechProvider {
           this.lastSpeechAt = now;
           if (!this.heardSpeech) {
             this.heardSpeech = true;
+            this.liveTranscription?.begin();
             onSpeech();
           }
         }
@@ -196,6 +285,8 @@ export class RecordedSpeechProvider {
     clearTimeout(this.limitTimer);
     clearTimeout(this.contextTimer);
     clearInterval(this.activityTimer);
+    this.liveTranscription?.stop();
+    this.liveTranscription = null;
     this.audioSource?.disconnect();
     this.audioSource = null;
     this.audioContext?.close().catch(() => {});
@@ -219,11 +310,16 @@ export class RecordedSpeechProvider {
   async finish() {
     const recorder = this.recorder;
     if (!recorder) return null;
+    const finished = this.finished;
+    clearInterval(this.activityTimer);
+    clearTimeout(this.limitTimer);
+    const transcript = await this.liveTranscription?.finish();
+    if (this.recorder !== recorder) return null;
     this.stopMonitoring();
     if (recorder.state !== 'inactive') recorder.stop();
-    const audio = await this.finished;
+    const recording = await finished;
     if (this.recorder === recorder) this.recorder = null;
-    return audio;
+    return { recording, transcript };
   }
 
   stop() {

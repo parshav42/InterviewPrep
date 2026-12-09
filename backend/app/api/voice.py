@@ -1,11 +1,13 @@
+import asyncio
 import logging
 import re
 import subprocess
+from threading import BoundedSemaphore
 from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -14,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
 from app.core.config import get_settings
-from app.db.database import get_db
+from app.core.sessions import read_session, validate_origin
+from app.db.database import SessionLocal, get_db
 from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
 from app.db.models.user import User
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
@@ -22,14 +25,18 @@ from app.services.llm.interview_prompts import INTERVIEWER_IDENTITY
 from app.services.voice_service import (
     AUDIO_FORMATS,
     MAX_AUDIO_BYTES,
+    MAX_AUDIO_SECONDS,
+    SAMPLE_RATE,
     DeterministicTextToSpeechProvider,
     ElevenLabsTextToSpeechProvider,
     InvalidVoiceAudio,
     VoskSpeechProvider,
+    VoskTranscription,
 )
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
 logger = logging.getLogger(__name__)
+live_transcription_slots = BoundedSemaphore(2)
 WelcomePeriod = Literal["morning", "afternoon", "evening"]
 WELCOME_MESSAGES = {
     period: (
@@ -106,6 +113,56 @@ async def transcribe(
         logger.warning("Server transcription failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Could not transcribe your recording. Please retry.") from exc
     return {"text": text}
+
+
+def authorize_live_transcription(websocket: WebSocket) -> None:
+    if not websocket.headers.get("origin"):
+        raise HTTPException(403, "Request origin is not allowed")
+    # Apply the same origin and session checks as the authenticated HTTP routes.
+    scheme = "https" if websocket.url.scheme == "wss" else "http"
+    request = Request({**websocket.scope, "type": "http", "scheme": scheme, "method": "GET"})
+    validate_origin(request)
+    with SessionLocal() as db:
+        read_session(request, db)
+
+
+@router.websocket("/transcribe/live")
+async def transcribe_live(websocket: WebSocket) -> None:
+    try:
+        await run_in_threadpool(authorize_live_transcription, websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+    if not live_transcription_slots.acquire(blocking=False):
+        await websocket.close(code=1013)
+        return
+    try:
+        await websocket.accept()
+        async with asyncio.timeout(MAX_AUDIO_SECONDS + 30):
+            transcription = await run_in_threadpool(VoskTranscription)
+            total_bytes = 0
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                if message.get("text") == "finish":
+                    text = await run_in_threadpool(transcription.finish)
+                    await websocket.send_json({"text": text})
+                    await websocket.close()
+                    return
+                pcm = message.get("bytes") or b""
+                total_bytes += len(pcm)
+                if not pcm or len(pcm) % 2 or len(pcm) > 8000 or total_bytes > MAX_AUDIO_SECONDS * SAMPLE_RATE * 2:
+                    await websocket.close(code=1008)
+                    return
+                await run_in_threadpool(transcription.accept, pcm)
+    except WebSocketDisconnect:
+        return
+    except (TimeoutError, RuntimeError, OSError) as error:
+        logger.warning("Live transcription unavailable: %s", type(error).__name__)
+        await websocket.close(code=1013)
+    finally:
+        live_transcription_slots.release()
 
 
 @router.post("/synthesize")

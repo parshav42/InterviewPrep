@@ -3,14 +3,16 @@ import json
 from uuid import UUID
 
 import httpx
+import pytest
 from pydantic import SecretStr
+from starlette.websockets import WebSocketDisconnect
 
 from app.api import voice
 from app.core.config import get_settings
 from app.db.database import SessionLocal
 from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
-from tests.session_helpers import login_account, register_account, session_headers
+from tests.session_helpers import auth_headers, login_account, register_account, session_headers
 from app.services.voice_service import DeterministicTextToSpeechProvider, ElevenLabsTextToSpeechProvider
 
 
@@ -20,6 +22,37 @@ def test_server_text_to_speech_returns_wav():
     assert audio.startswith(b"RIFF")
     assert b"WAVEfmt " in audio[:64]
     assert len(audio) > 44
+
+
+def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_arrives(client, monkeypatch):
+    accepted = []
+
+    class Transcription:
+        def accept(self, pcm):
+            accepted.append(pcm)
+
+        def finish(self):
+            return "My spoken answer."
+
+    monkeypatch.setattr(voice, "VoskTranscription", Transcription)
+    url = "/api/voice/transcribe/live"
+    headers = auth_headers(client, "live-voice@example.com")
+    for rejected in [
+        {"Origin": "http://testserver"},
+        {**headers, "Origin": "https://untrusted.example"},
+    ]:
+        with pytest.raises(WebSocketDisconnect) as error:
+            with client.websocket_connect(url, headers=rejected):
+                pass
+        assert error.value.code == 1008
+
+    chunks = [b"\x00\x00" * 1600, b"\x01\x00" * 800]
+    with client.websocket_connect(url, headers={**headers, "Origin": "http://testserver"}) as socket:
+        for chunk in chunks:
+            socket.send_bytes(chunk)
+        socket.send_text("finish")
+        assert socket.receive_json() == {"text": "My spoken answer."}
+    assert accepted == chunks
 
 
 def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monkeypatch):

@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from urllib.parse import quote
 
 import httpx
@@ -24,6 +24,7 @@ AUDIO_FORMATS = {
     "audio/x-wav": "wav",
 }
 _transcription_slot = BoundedSemaphore(1)
+_model_lock = Lock()
 
 
 class InvalidVoiceAudio(ValueError):
@@ -40,22 +41,34 @@ def load_speech_model(model_dir: Path):
     return Model(str(model_dir))
 
 
-class VoskSpeechProvider:
-    def transcribe_audio(self, audio: bytes, content_type: str) -> str:
+class VoskTranscription:
+    def __init__(self) -> None:
         from vosk import KaldiRecognizer
 
+        with _model_lock:
+            model = load_speech_model(get_settings().vosk_model_dir)
+        self.recognizer = KaldiRecognizer(model, SAMPLE_RATE)
+        self.segments: list[str] = []
+
+    def accept(self, pcm: bytes) -> None:
+        if self.recognizer.AcceptWaveform(pcm):
+            self.segments.append(json.loads(self.recognizer.Result())["text"])
+
+    def finish(self) -> str:
+        self.segments.append(json.loads(self.recognizer.FinalResult())["text"])
+        return " ".join(segment for segment in self.segments if segment)
+
+
+class VoskSpeechProvider:
+    def transcribe_audio(self, audio: bytes, content_type: str) -> str:
         if not _transcription_slot.acquire(blocking=False):
             raise RuntimeError("Server transcription is busy")
         try:
             pcm = self.decode_audio(audio, AUDIO_FORMATS[content_type])
-            model = load_speech_model(get_settings().vosk_model_dir)
-            recognizer = KaldiRecognizer(model, SAMPLE_RATE)
-            segments = []
+            transcription = VoskTranscription()
             for offset in range(0, len(pcm), 8000):
-                if recognizer.AcceptWaveform(pcm[offset:offset + 8000]):
-                    segments.append(json.loads(recognizer.Result())["text"])
-            segments.append(json.loads(recognizer.FinalResult())["text"])
-            return " ".join(segment for segment in segments if segment)
+                transcription.accept(pcm[offset:offset + 8000])
+            return transcription.finish()
         finally:
             _transcription_slot.release()
 
