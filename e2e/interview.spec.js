@@ -173,6 +173,11 @@ test('question playback and microphone recording recover from browser speech fai
       samples.fill(window.__speakingIntoMic ? voiceLevel : window.__steadyMicNoise ? 0.025 : 0);
     };
     const play = HTMLMediaElement.prototype.play;
+    const stopRecorder = MediaRecorder.prototype.stop;
+    MediaRecorder.prototype.stop = function () {
+      window.__recordingStoppedAt = performance.now();
+      return stopRecorder.call(this);
+    };
     let blocked = false;
     HTMLMediaElement.prototype.play = function () {
       if (this.tagName === 'AUDIO') {
@@ -200,20 +205,18 @@ test('question playback and microphone recording recover from browser speech fai
     }
     socket.onMessage(message => {
       if (message === 'finish') {
-        if (liveConnections === 3) {
-          let bytes = 0;
-          const progress = setInterval(() => {
-            bytes += 16000;
-            socket.send(JSON.stringify({ processed_bytes: bytes }));
-          }, 1100);
-          setTimeout(() => {
-            clearInterval(progress);
-            socket.close();
-          }, 6200);
-          return;
-        }
-        setTimeout(() => socket.send(JSON.stringify({ processed_bytes: 16000 })), 1200);
-        setTimeout(() => socket.send(JSON.stringify({ text: liveAnswer })), 2600);
+        const turn = liveConnections;
+        if (turn > 3) return;
+        let bytes = 0;
+        const progress = setInterval(() => {
+          bytes += 16000;
+          socket.send(JSON.stringify({ processed_bytes: bytes }));
+        }, 1100);
+        setTimeout(() => {
+          clearInterval(progress);
+          if (turn === 3) socket.close();
+          else socket.send(JSON.stringify({ text: liveAnswer }));
+        }, turn === 3 ? 6200 : 9200);
       } else liveChunks.push(message);
     });
   });
@@ -267,7 +270,7 @@ test('question playback and microphone recording recover from browser speech fai
   await page.evaluate(() => { window.__speakingIntoMic = true; });
   await expect(page.locator('#stage-status')).toContainText('Listening to your answer');
   await expect.poll(() => liveChunks.length).toBeGreaterThan(chunksBeforeSpeaking);
-  const liveAnswered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST', { timeout: 7000 });
+  const liveAnswered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST', { timeout: 20000 });
   await page.evaluate(() => {
     window.__steadyMicNoise = true;
     window.__speakingIntoMic = false;
@@ -284,12 +287,29 @@ test('question playback and microphone recording recover from browser speech fai
   await expect.poll(() => liveConnections).toBe(3);
   await page.evaluate(() => { window.__speakingIntoMic = false; });
   await expect.poll(() => Boolean(releaseSlowUpload)).toBe(true);
+  expect(await page.evaluate(() => performance.now() - window.__recordingStoppedAt)).toBeGreaterThan(5000);
   await page.clock.fastForward(10000);
   await expect(page.locator('#stage-status')).toHaveText('Transcribing the saved recording…');
   const recoveredAnswer = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
   releaseSlowUpload();
   expect((await recoveredAnswer).ok()).toBeTruthy();
   await expect(page.locator('.question-count')).toHaveText('Question 4');
+
+  await expect(page.locator('#stage-status')).toContainText('submit automatically');
+  await page.evaluate(() => { window.__speakingIntoMic = true; });
+  await expect(page.locator('#stage-status')).toContainText('Listening to your answer');
+  await expect.poll(() => liveConnections).toBe(4);
+  await page.evaluate(() => { window.__speakingIntoMic = false; });
+  await expect(page.locator('#stage-status')).toHaveText('Transcribing your answer…');
+  await page.getByRole('button', { name: 'Type answer' }).click();
+  const manualAnswer = 'I write down what the team agreed to and follow up when the work is done.';
+  await page.getByLabel('Type your response').fill(manualAnswer);
+  const typed = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
+  await page.locator('#manual-answer-submit').click();
+  const typedResponse = await typed;
+  expect(typedResponse.ok(), await typedResponse.text()).toBeTruthy();
+  expect(typedResponse.request().postDataJSON().answer_text).toBe(manualAnswer);
+  expect(audioUploads).toHaveLength(3);
 });
 
 test('typed fallback, deadline, and practice data removal', async ({ page, request }) => {

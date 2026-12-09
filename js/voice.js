@@ -7,8 +7,8 @@ const SPEECH_SAMPLE_MS = 50;
 const MIN_SPEECH_FRAMES = 4;
 const STEADY_SOUND_MS = 350;
 const RECORDING_PRE_ROLL_MS = 1500;
-const LIVE_TRANSCRIPTION_IDLE_MS = 2000;
-const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 8000;
+const LIVE_TRANSCRIPTION_IDLE_MS = 3000;
+const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 22000;
 
 export class BrowserTextToSpeechProvider {
   constructor() {
@@ -227,12 +227,13 @@ export class RecordedSpeechProvider {
       ...(supportedMime ? { mimeType: supportedMime } : {}),
     });
     this.recorder = recorder;
+    this.finishing = false;
     const parts = [];
     this.finished = new Promise(resolve => {
       let failed = false;
       recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
       recorder.onstop = () => {
-        if (this.recorder === recorder) this.stopMonitoring();
+        if (this.recorder === recorder && !this.finishing) this.stopMonitoring();
         const mimeType = parts.find(part => part.type)?.type || recorder.mimeType;
         resolve(failed ? null : new Blob(parts, { type: mimeType }));
       };
@@ -341,16 +342,17 @@ export class RecordedSpeechProvider {
   async finish() {
     const recorder = this.recorder;
     if (!recorder) return null;
-    const finished = this.finished;
+    this.finishing = true;
     clearInterval(this.activityTimer);
     clearTimeout(this.limitTimer);
-    const transcript = await this.liveTranscription?.finish();
+    const liveResult = this.liveTranscription?.finish();
+    const finishedRecording = this.finished;
+    const speechStartMs = this.speechStartMs;
+    if (recorder.state !== 'inactive') recorder.stop();
+    const [recording, transcript] = await Promise.all([finishedRecording, liveResult]);
     if (this.recorder !== recorder) return null;
     this.stopMonitoring();
-    if (recorder.state !== 'inactive') recorder.stop();
-    const speechStartMs = this.speechStartMs;
-    const recording = await finished;
-    if (this.recorder === recorder) this.recorder = null;
+    this.recorder = null;
     return { recording, transcript, speechStartMs };
   }
 

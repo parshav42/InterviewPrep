@@ -1,6 +1,6 @@
 import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-14';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-15';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-16';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -1087,8 +1087,17 @@ async function requestPracticeMicrophone() {
   }
 }
 
+function canSwitchToText() {
+  return !state.processingAnswer || Boolean(state.transcriptionRequest && !state.isSubmitting);
+}
+
 function activateTextInput(focus = false) {
-  if (state.view !== 'interview' || state.processingAnswer) return;
+  if (state.view !== 'interview' || !canSwitchToText()) return;
+  if (state.processingAnswer) {
+    state.transcriptionRequest.abort();
+    state.transcriptionRequest = null;
+    state.processingAnswer = false;
+  }
   state.answerDraft ||= spokenAnswer();
   state.sttFallback = true;
   stopListening();
@@ -1211,13 +1220,16 @@ function updateRealtimeMediaUi() {
   const voiceRetry = document.querySelector('#retry-voice-answer');
   if (voiceRetry) voiceRetry.hidden = typing || !state.retryVoiceAnswer;
   const typeAnswer = document.querySelector('#type-answer');
-  if (typeAnswer) typeAnswer.hidden = typing;
+  if (typeAnswer) {
+    typeAnswer.hidden = typing;
+    typeAnswer.disabled = !canSwitchToText();
+  }
   if (draft && draft !== document.activeElement) draft.value = state.answerDraft || '';
   const transcript = document.querySelector('#live-transcript-text');
   if (transcript) transcript.hidden = typing;
   const liveStatus = document.querySelector('.live-status');
   if (liveStatus) liveStatus.dataset.state = state.interviewState;
-  ['#skip-question', '#manual-answer-submit', '#retry-voice-answer', '#type-answer', '#end-interview'].forEach(selector => {
+  ['#skip-question', '#manual-answer-submit', '#retry-voice-answer', '#end-interview'].forEach(selector => {
     const button = document.querySelector(selector);
     if (button) button.disabled = state.processingAnswer;
   });

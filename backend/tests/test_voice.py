@@ -63,6 +63,7 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
 def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client, monkeypatch):
     settings = get_settings().model_copy(update={"groq_api_key": SecretStr("test-groq-key")})
     monkeypatch.setattr(voice, "get_settings", lambda: settings)
+    monkeypatch.setattr("app.main.get_settings", lambda: settings)
     samples = b"\x01\x00" * 8000
     audio = BytesIO()
     with wave.open(audio, "wb") as wav_file:
@@ -101,11 +102,13 @@ def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client
         })
 
     assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is True
+    assert client.get("/health/voice").json() == {"recorded_transcription": "vosk"}
     assert transcribe().json() == {"text": "Local transcript"}
     assert local == [1000] and not calls
 
     settings.groq_transcription_enabled = True
     assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is False
+    assert client.get("/health/voice").json() == {"recorded_transcription": "groq"}
     assert transcribe().json() == {"text": "Cloud transcript"}
     assert local == [1000] and len(calls) == 1
     assert transcribe(-1).status_code == 422

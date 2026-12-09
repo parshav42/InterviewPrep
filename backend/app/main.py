@@ -12,6 +12,7 @@ from app.api import admin, analytics, auth, interviews, jobs, payments, resumes,
 from app.core.config import get_settings
 from app.db.database import Base, engine
 from app.services.llm.service import get_llm_service
+from app.services.voice_service import GroqTranscriptionProvider
 
 settings = get_settings()
 project_root = Path("/app") if (Path("/app") / "index.html").exists() else Path(__file__).resolve().parents[2]
@@ -79,6 +80,12 @@ def health() -> dict[str, str]:
     with engine.connect() as connection:
         connection.execute(text("SELECT 1"))
     return {"status": "ok", "database": "ok"}
+
+
+@app.get("/health/voice", tags=["system"])
+def voice_health() -> dict[str, str]:
+    provider = GroqTranscriptionProvider(get_settings())
+    return {"recorded_transcription": "groq" if provider.available else "vosk"}
 
 
 @app.get("/favicon.ico", include_in_schema=False)

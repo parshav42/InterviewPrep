@@ -17,6 +17,7 @@ from app.core.config import Settings, get_settings
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
 SAMPLE_RATE = 16000
+GROQ_TRANSCRIPTION_TIMEOUT_SECONDS = 7
 AUDIO_FORMATS = {
     "audio/webm": "matroska",
     "video/webm": "matroska",
@@ -113,7 +114,8 @@ class GroqTranscriptionProvider:
             wav_file.setsampwidth(2)
             wav_file.setframerate(SAMPLE_RATE)
             wav_file.writeframes(pcm)
-        async with asyncio.timeout(4), httpx.AsyncClient(timeout=4, transport=self.transport) as client:
+        timeout = GROQ_TRANSCRIPTION_TIMEOUT_SECONDS
+        async with asyncio.timeout(timeout), httpx.AsyncClient(timeout=timeout, transport=self.transport) as client:
             response = await client.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
                 headers={"Authorization": f"Bearer {self.api_key}"},

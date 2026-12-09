@@ -72,7 +72,7 @@ By default the interview prefers browser speech services. The backend Docker ima
 
 To use ElevenLabs for the interviewer, add `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` to the Render or Railway backend service environment and redeploy. For local development, put them in `backend/.env`. Keep the key on the backend. The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. Choose a voice your ElevenLabs account can use and copy its ID. The backend sends the spoken question text to ElevenLabs and uses eSpeak NG if the request fails. Candidate microphone audio follows the existing transcription path. [ElevenLabs voices](https://elevenlabs.io/app/voice-library) · [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
 
-For faster transcription on CPU-limited deployments, set `GROQ_TRANSCRIPTION_ENABLED=true` on the backend that already has `GROQ_API_KEY`. This sends recorded candidate answers to Groq for transcription when browser speech recognition is unavailable. The app uses Vosk if Groq fails. The setting defaults to `false`. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
+For faster transcription on CPU-limited deployments, set `GROQ_TRANSCRIPTION_ENABLED=true` on the backend that already has `GROQ_API_KEY`. This sends recorded candidate answers to Groq for transcription when browser speech recognition is unavailable. The app uses Vosk if Groq fails. The setting defaults to `false`. Open `/health/voice` to check which provider the deployment has selected for recorded answers. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
 
 If Vercel hosts the frontend separately, deploy the updated frontend as well.
 
