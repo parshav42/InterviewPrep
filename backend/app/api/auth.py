@@ -1,3 +1,4 @@
+from math import ceil
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import current_session
 from app.core.auth_rate_limit import EMAIL_RESEND_SECONDS, limit_auth_attempt, limit_guest_signup, reserve_email_verification_send
 from app.core.config import get_settings
-from app.core.security import DUMMY_PASSWORD_HASH, hash_password, token_digest, utcnow, verify_password
+from app.core.security import DUMMY_PASSWORD_HASH, as_utc, hash_password, token_digest, utcnow, verify_password
 from app.core.sessions import (
     AuthenticatedSession, clear_session_cookie, end_session, needs_email_verification, read_session,
     revoke_user_sessions, start_session, validate_origin,
@@ -23,7 +24,9 @@ from app.schemas.auth import (
     LoginRequest, MFAConfirmRequest, MFADisableRequest, PasswordResetRequest, ReauthenticateRequest,
     RegisterRequest, RegistrationResponse, VerifyEmailCodeRequest, VerifyEmailRequest,
 )
-from app.services.auth_email import RESET, VERIFY, active_token_user, deliver_password_reset, deliver_verification_code
+from app.services.auth_email import (
+    RESET, VERIFY, active_token_user, check_brevo_configuration, deliver_password_reset, deliver_verification_code,
+)
 from app.services.auth_mfa import begin_enrollment, confirm_enrollment, consume_code
 from app.services.credit_service import INITIAL_CREDIT_INTERVIEWS, ensure_credit_account, grant_interviews
 from app.services.email_verification import (
@@ -44,9 +47,11 @@ EMAIL_TIMING = EmailVerificationTiming(expires_in=CODE_SECONDS, resend_in=EMAIL_
 
 def email_otp_available() -> bool:
     settings = get_settings()
-    if settings.enforce_email_otp and not settings.email_otp_enabled:
+    if not settings.enforce_email_otp:
+        return False
+    if not check_brevo_configuration(settings):
         raise HTTPException(503, "Email verification is temporarily unavailable. Try again later.")
-    return settings.email_otp_enabled
+    return True
 
 
 def session_response(auth: AuthenticatedSession) -> AuthResponse:
@@ -65,25 +70,45 @@ def register(payload: RegisterRequest, request: Request, background_tasks: Backg
     otp_enabled = email_otp_available()
     email = payload.email.lower()
     limit_auth_attempt(db, request, "register", email)
-    password_hash = hash_password(payload.password)
+    retry_after = 0
+    existing = None
     if otp_enabled:
-        reserve_email_verification_send(db, email, restart=True)
-    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-    user_id = db.scalar(
-        insert(User)
-        .values(email=email, password_hash=password_hash, full_name=payload.full_name.strip(), registered_at=utcnow(), email_verified=False)
-        .on_conflict_do_nothing(index_elements=[User.email])
-        .returning(User.id)
-    )
-    if user_id:
-        ensure_credit_account(db, user_id)
-        emit_event(db, "user_registered", request=request, user=db.get(User, user_id))
-        if otp_enabled:
-            background_tasks.add_task(deliver_verification_code, email, issue_verification_code(db, user_id))
+        # Keep the same cooldown-before-user lock order as resend.
+        retry_after = reserve_email_verification_send(db, email, reject_on_cooldown=False)
+        existing = db.scalar(select(User).where(User.email == email).with_for_update())
+
+    proof_user_id = None
+    if existing:
+        valid_password = verify_password(payload.password, existing.password_hash or DUMMY_PASSWORD_HASH)
+        if valid_password and existing.is_active and not existing.is_guest and not existing.email_verified:
+            proof_user_id = existing.id
+    else:
+        insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+        user_id = db.scalar(
+            insert(User)
+            .values(email=email, password_hash=hash_password(payload.password), full_name=payload.full_name.strip(),
+                    registered_at=utcnow(), email_verified=False)
+            .on_conflict_do_nothing(index_elements=[User.email])
+            .returning(User.id)
+        )
+        if user_id:
+            ensure_credit_account(db, user_id)
+            emit_event(db, "user_registered", request=request, user=db.get(User, user_id))
+            proof_user_id = user_id
+            if otp_enabled and retry_after:
+                reserve_email_verification_send(db, email, restart=True)
+                retry_after = 0
+
     result = RegistrationResponse(message=REGISTER_MESSAGE)
     if otp_enabled:
-        result.email_verification_token = new_verification_proof(db, user_id)
+        result.email_verification_token = new_verification_proof(db, proof_user_id)
         result.verification = EMAIL_TIMING
+        if proof_user_id and not retry_after:
+            background_tasks.add_task(deliver_verification_code, email, issue_verification_code(db, proof_user_id))
+        elif proof_user_id:
+            challenge = db.get(EmailVerificationChallenge, proof_user_id)
+            remaining = (as_utc(challenge.expires_at) - utcnow()).total_seconds() if challenge else 0
+            result.verification = EmailVerificationTiming(expires_in=max(0, ceil(remaining)), resend_in=retry_after)
     db.commit()
     return result
 

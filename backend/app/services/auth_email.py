@@ -1,34 +1,71 @@
 from datetime import timedelta
 from email.utils import parseaddr
 import logging
+import re
 
 import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.security import random_token, token_digest, utcnow
 from app.db.database import SessionLocal
 from app.db.models.user import AuthActionToken, User
 from app.services.email_verification import CODE_SECONDS
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error.auth_email")
 VERIFY = "verify-email"
 RESET = "reset-password"
 
 
-def send_auth_email(email: str, subject: str, text: str, html: str | None = None) -> None:
+def check_brevo_configuration(settings: Settings) -> bool:
+    issues = settings.brevo_configuration_issues()
+    if issues:
+        logger.warning("Brevo email unavailable: missing or invalid settings=%s", ",".join(issues))
+    return not issues
+
+
+def brevo_error_reason(response: httpx.Response) -> str:
+    status = response.status_code
+    if status == 429:
+        return "rate_limited"
+    if status >= 500:
+        return "provider_unavailable"
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    # Classify the upstream error without logging arbitrary response fields or message text.
+    message = payload.get("message") if isinstance(payload, dict) else None
+    code = payload.get("code") if isinstance(payload, dict) else None
+    message = message.casefold() if isinstance(message, str) else ""
+    if code == "ip_not_authorized" or (re.search(r"\bip\b", message) and any(
+        word in message for word in ("authorized", "authorised", "allowlist", "whitelist", "blocked", "unrecognized", "unrecognised")
+    )):
+        return "ip_authorization"
+    if code in ("sender_not_verified", "invalid_sender") or (
+        ("sender" in message or "from address" in message) and any(
+            word in message for word in ("verified", "authenticated", "invalid", "not valid", "not allowed", "not authorized")
+        )
+    ):
+        return "sender_verification"
+    if status in (401, 403):
+        return "api_key_or_ip_authorization"
+    return "provider_rejected"
+
+
+def send_auth_email(email: str, subject: str, text: str, html: str | None = None) -> int:
     settings = get_settings()
     with httpx.Client(timeout=10) as client:
         if settings.email_otp_enabled:
             name, address = parseaddr(settings.auth_email_from)
             response = client.post(
                 "https://api.brevo.com/v3/smtp/email",
-                headers={"api-key": settings.brevo_api_key.get_secret_value()},
+                headers={"api-key": settings.brevo_api_key.get_secret_value().strip()},
                 json={
                     "sender": {"name": name or "InterviewAI", "email": address},
-                    "to": [{"email": email}], "subject": subject, "textContent": text,
-                    **({"htmlContent": html} if html else {}),
+                    "to": [{"email": email}], "subject": subject,
+                    **({"htmlContent": html} if html else {"textContent": text}),
                 },
             )
         else:
@@ -38,19 +75,26 @@ def send_auth_email(email: str, subject: str, text: str, html: str | None = None
                 json={"from": settings.auth_email_from, "to": [email], "subject": subject, "text": text},
             )
         response.raise_for_status()
+        return response.status_code
 
 
 def deliver_email(email: str, subject: str, message: str, kind: str, html: str | None = None) -> None:
+    provider = get_settings().auth_email_provider
     try:
-        send_auth_email(email, subject, message, html)
+        status = send_auth_email(email, subject, message, html)
     except httpx.HTTPStatusError as error:
-        logger.warning("Auth email delivery failed for %s (HTTP %s)", kind, error.response.status_code)
+        reason = brevo_error_reason(error.response) if provider == "brevo" else "provider_rejected"
+        logger.warning("Auth email delivery failed: provider=%s operation=%s status=%d reason=%s",
+                       provider, kind, error.response.status_code, reason)
     except httpx.HTTPError as error:
-        logger.warning("Auth email delivery failed for %s (%s)", kind, type(error).__name__)
+        logger.warning("Auth email delivery failed: provider=%s operation=%s reason=network_error error_class=%s",
+                       provider, kind, type(error).__name__)
+    else:
+        logger.info("Auth email accepted: provider=%s operation=%s status=%s", provider, kind, status)
 
 
 def deliver_verification_code(email: str, code: str) -> None:
-    if not get_settings().email_otp_enabled:
+    if not check_brevo_configuration(get_settings()):
         return
     minutes = CODE_SECONDS // 60
     subject = "Your InterviewAI verification code"
@@ -80,6 +124,8 @@ def deliver_verification_code(email: str, code: str) -> None:
 def deliver_password_reset(email: str) -> None:
     settings = get_settings()
     if settings.auth_email_provider == "disabled":
+        return
+    if settings.email_otp_enabled and not check_brevo_configuration(settings):
         return
     with SessionLocal() as db:
         user = db.scalar(select(User).where(User.email == email, User.is_active.is_(True)).with_for_update())

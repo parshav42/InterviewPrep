@@ -25,7 +25,9 @@ POLICIES = {
 EMAIL_RESEND_SECONDS = 60
 
 
-def reserve_email_verification_send(db: Session, email: str, *, restart: bool = False) -> None:
+def reserve_email_verification_send(
+    db: Session, email: str, *, restart: bool = False, reject_on_cooldown: bool = True,
+) -> int:
     now = utcnow()
     expires_at = now + timedelta(seconds=EMAIL_RESEND_SECONDS)
     key = keyed_digest("email-verification-cooldown", email)
@@ -37,9 +39,12 @@ def reserve_email_verification_send(db: Session, email: str, *, restart: bool = 
             set_={"expires_at": expires_at},
             where=None if restart else table.c.expires_at <= now,
         ).returning(table.c.bucket))
-    if reserved is None:
-        retry_after = max(1, ceil((as_utc(db.get(AuthRateLimit, key).expires_at) - now).total_seconds()))
+    if reserved is not None:
+        return 0
+    retry_after = max(1, ceil((as_utc(db.get(AuthRateLimit, key).expires_at) - now).total_seconds()))
+    if reject_on_cooldown:
         raise HTTPException(429, "Wait before requesting another code.", headers={"Retry-After": str(retry_after)})
+    return retry_after
 
 
 def limit_auth_attempt(db: Session, request: Request, action: str, identifier: str) -> None:

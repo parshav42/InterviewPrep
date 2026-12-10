@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
-from email_validator import EmailNotValidError, validate_email
+from email_validator import validate_email
 from pydantic import BeforeValidator, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -162,6 +162,40 @@ class Settings(BaseSettings):
     def enforce_email_otp(self) -> bool:
         return self.app_env == "production" or self.email_otp_enabled
 
+    @property
+    def auth_public_origin(self) -> str | None:
+        try:
+            url = urlsplit(self.auth_public_url)
+            port = url.port
+        except ValueError:
+            return None
+        schemes = {"https"} if self.app_env == "production" else {"http", "https"}
+        if (
+            url.hostname and url.scheme in schemes and (port is None or port > 0)
+            and url.username is None and url.password is None and not url.query and not url.fragment
+            and not any(char.isspace() for char in self.auth_public_url)
+        ):
+            return f"{url.scheme}://{url.netloc}"
+        return None
+
+    def brevo_configuration_issues(self) -> tuple[str, ...]:
+        # Report only identifiers so startup and request logs never include configuration values.
+        issues = []
+        if not self.email_otp_enabled:
+            issues.append("AUTH_EMAIL_PROVIDER")
+        key = self.brevo_api_key.get_secret_value().strip() if self.brevo_api_key else ""
+        if not key or not key.isascii() or not key.isprintable() or any(char.isspace() for char in key):
+            issues.append("BREVO_API_KEY")
+        try:
+            if "\r" in self.auth_email_from or "\n" in self.auth_email_from:
+                raise ValueError
+            validate_email(parseaddr(self.auth_email_from)[1], check_deliverability=False)
+        except ValueError:
+            issues.append("AUTH_EMAIL_FROM")
+        if not self.auth_public_origin:
+            issues.append("AUTH_PUBLIC_URL")
+        return tuple(issues)
+
     @model_validator(mode="after")
     @classmethod
     def require_production_secret(cls, settings: "Settings") -> "Settings":
@@ -175,21 +209,11 @@ class Settings(BaseSettings):
             not settings.secure_auth_cookies or not settings.cors_origins or "*" in settings.cors_origins
         ):
             raise ValueError("Cross-site cookies require Secure cookies and explicit CORS origins")
-        if settings.auth_email_provider != "disabled":
-            public_url = urlsplit(settings.auth_public_url)
-            allowed_schemes = {"https"} if settings.app_env == "production" else {"http", "https"}
-            key = settings.brevo_api_key if settings.email_otp_enabled else settings.resend_api_key
-            if (
-                not key or not key.get_secret_value().strip() or not settings.auth_email_from.strip() or not public_url.hostname
-                or public_url.scheme not in allowed_schemes or public_url.username or public_url.password
-                or public_url.query or public_url.fragment
-            ):
-                raise ValueError("Configure the email provider API key, AUTH_EMAIL_FROM, and a trusted AUTH_PUBLIC_URL")
-            if settings.email_otp_enabled:
-                try:
-                    validate_email(parseaddr(settings.auth_email_from)[1], check_deliverability=False)
-                except EmailNotValidError as error:
-                    raise ValueError("AUTH_EMAIL_FROM must contain a valid Brevo sender address") from error
+        if settings.auth_email_provider == "resend" and (
+            not settings.resend_api_key or not settings.resend_api_key.get_secret_value().strip()
+            or not settings.auth_email_from.strip() or not settings.auth_public_origin
+        ):
+            raise ValueError("Configure RESEND_API_KEY, AUTH_EMAIL_FROM, and a trusted AUTH_PUBLIC_URL")
         if settings.auth_require_verified_email and (
             not settings.email_otp_enabled or not settings.auth_email_delivery_tested
         ):

@@ -16,6 +16,14 @@ services:
           property: connectionString
       - key: JWT_SECRET
         generateValue: true
+      - key: AUTH_EMAIL_PROVIDER
+        sync: false # Enter brevo when provisioning.
+      - key: BREVO_API_KEY
+        sync: false
+      - key: AUTH_EMAIL_FROM
+        sync: false
+      - key: AUTH_PUBLIC_URL
+        sync: false
       - key: LLM_PROVIDER
         value: groq
       - key: GROQ_API_KEY

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+import logging
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -23,10 +24,7 @@ from tests.session_helpers import PASSWORD, auth_headers, login_account, registe
 
 
 @pytest.fixture
-def mailbox(monkeypatch):
-    settings = get_settings()
-    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
-    monkeypatch.setattr(settings, "auth_public_url", "https://interview.example.com")
+def mailbox(monkeypatch, brevo_settings):
     mail = []
 
     def send(email, subject, text, html=None):
@@ -223,66 +221,108 @@ def test_previously_emailed_verification_link_still_works(client):
     assert client.post("/api/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
 
 
-def test_brevo_adapter_sends_branded_email(monkeypatch, caplog):
-    settings = get_settings()
-    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
-    monkeypatch.setattr(settings, "brevo_api_key", SecretStr("mock-brevo-key"))
-    monkeypatch.setattr(settings, "auth_email_from", "InterviewAI <accounts@example.com>")
+def test_brevo_adapter_sends_branded_email(monkeypatch, caplog, brevo_settings):
+    caplog.set_level(logging.INFO, logger=auth_email.logger.name)
     original_client = httpx.Client
 
     def provider(request):
         assert request.method == "POST" and str(request.url) == "https://api.brevo.com/v3/smtp/email"
-        assert request.headers["api-key"] == "mock-brevo-key"
+        assert request.headers["api-key"] == "test-brevo-key"
         payload = json.loads(request.content)
         assert payload["sender"] == {"name": "InterviewAI", "email": "accounts@example.com"}
         assert payload["to"] == [{"email": "recipient@example.com"}]
-        assert payload["subject"] == "Your InterviewAI verification code"
-        assert "000042" in payload["textContent"] and "000042" in payload["htmlContent"]
+        if payload["subject"] == "Your InterviewAI verification code":
+            assert "000042" in payload["htmlContent"] and "textContent" not in payload
+        else:
+            assert payload["textContent"] == "One-time link" and "htmlContent" not in payload
         return httpx.Response(201, json={"messageId": "mock-message"})
 
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(provider), **kwargs))
     auth_email.deliver_verification_code("recipient@example.com", "000042")
-    assert "mock-brevo-key" not in caplog.text and "000042" not in caplog.text
+    auth_email.deliver_email("recipient@example.com", "Password reset", "One-time link", "reset-password")
+    assert "provider=brevo operation=email verification status=201" in caplog.text
+    assert "provider=brevo operation=reset-password status=201" in caplog.text
+    assert all(value not in caplog.text for value in ("test-brevo-key", "000042", "recipient@example.com", "One-time link"))
 
 
-@pytest.mark.parametrize("service_failure", ["http", "network"])
-def test_delivery_failure_is_private_and_resend_recovers(client, monkeypatch, caplog, service_failure):
-    settings = get_settings()
-    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
-    monkeypatch.setattr(settings, "brevo_api_key", SecretStr("private-brevo-key"))
-    monkeypatch.setattr(settings, "auth_email_from", "accounts@example.com")
+@pytest.mark.parametrize(("status", "provider_message", "reason"), [
+    (503, "Service unavailable", "provider_unavailable"),
+    (400, "The sender address is not verified", "sender_verification"),
+    (401, "We detected an unrecognised IP address", "ip_authorization"),
+    (403, "Access denied", "api_key_or_ip_authorization"),
+    (None, "Network unavailable", "network_error"),
+])
+def test_delivery_failure_is_private_and_retry_recovers(client, monkeypatch, caplog, brevo_settings, status, provider_message, reason):
     original_client = httpx.Client
     email = "delivery@example.com"
     sent = []
 
     def provider(request):
-        if not sent:
-            sent.append(None)
-            if service_failure == "network":
-                raise httpx.ConnectError("private provider diagnostics", request=request)
-            return httpx.Response(503, text="private provider diagnostics")
-        sent.append(json.loads(request.content)["textContent"])
+        payload = json.loads(request.content)
+        assert "htmlContent" in payload and "textContent" not in payload
+        code = re.search(r">([0-9]{6})</p>", payload["htmlContent"])[1]
+        sent.append(code)
+        if len(sent) == 1:
+            diagnostics = f"{provider_message} private-provider-diagnostics {request.headers['api-key']} {email} {code}"
+            if status is None:
+                raise httpx.ConnectError(diagnostics, request=request)
+            return httpx.Response(status, json={"message": diagnostics, "code": "private-upstream-code"})
         return httpx.Response(201, json={"messageId": "accepted"})
 
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(provider), **kwargs))
     registration = register_account(client, email)
     assert registration.status_code == 201 and "Set-Cookie" not in registration.headers
-    assert "Auth email delivery failed" in caplog.text
-    assert "private-brevo-key" not in caplog.text and "private provider diagnostics" not in caplog.text
+    assert f"reason={reason}" in caplog.text
+    if status:
+        assert f"status={status}" in caplog.text
+    assert all(value not in caplog.text for value in (
+        "test-brevo-key", "private-provider-diagnostics", "private-upstream-code", email, PASSWORD, sent[0],
+    ))
+    immediate = register_account(client, email)
+    assert immediate.status_code == 201 and len(sent) == 1
+    assert 1 <= immediate.json()["verification"]["resend_in"] <= 60
     elapse_resend_cooldown(email)
-    assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 202
-    code = re.search(r"Your verification code is ([0-9]{6})\.", sent[-1])[1]
-    assert client.post("/api/auth/verify-email-code", json={
-        "email": email, "code": code, "verification_token": registration.json()["email_verification_token"],
-    }).status_code == 200
+    if status is None:
+        assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 202
+        proof = immediate.json()["email_verification_token"]
+    else:
+        retry = register_account(client, email)
+        assert retry.status_code == 201 and retry.json()["verification"]["resend_in"] == 60
+        proof = retry.json()["email_verification_token"]
+    assert len(sent) == 2 and sent[0] != sent[1]
+    verify = "/api/auth/verify-email-code"
+    assert client.post(verify, json={"email": email, "code": sent[0], "verification_token": proof}).status_code == 400
+    verified = client.post(verify, json={"email": email, "code": sent[1], "verification_token": proof})
+    assert verified.status_code == 200 and verified.json()["session"]["user"]["email_verified"]
+    assert client.get("/api/user/profile").status_code == 200
+    with SessionLocal() as db:
+        assert len(db.scalars(select(User).where(User.email == email)).all()) == 1
 
 
-def test_unconfigured_production_cannot_create_unverified_accounts(client, monkeypatch):
+def test_unconfigured_production_cannot_create_unverified_accounts(client, monkeypatch, caplog):
     monkeypatch.setattr(get_settings(), "app_env", "production")
     assert register_account(client, "nobypass@example.com").status_code == 503
     assert client.post("/api/auth/resend-verification", json={"email": "nobypass@example.com"}).status_code == 503
+    assert "AUTH_EMAIL_PROVIDER" in caplog.text
     with SessionLocal() as db:
         assert not db.scalar(select(User).where(User.email == "nobypass@example.com"))
+
+
+@pytest.mark.parametrize("public_url", ["https://user:private-url-password@example.com", "https://[private-url-password"])
+def test_invalid_brevo_settings_are_reported_by_name_only(client, monkeypatch, caplog, brevo_settings, public_url):
+    monkeypatch.setattr(brevo_settings, "app_env", "production")
+    monkeypatch.setattr(brevo_settings, "brevo_api_key", SecretStr("invalid key with private-key-marker"))
+    monkeypatch.setattr(brevo_settings, "auth_email_from", "invalid-private-sender")
+    monkeypatch.setattr(brevo_settings, "auth_public_url", public_url)
+    response = client.post("/api/auth/register", headers={"Origin": "http://testserver"}, json={
+        "email": "misconfigured@example.com", "password": PASSWORD, "full_name": "Test Candidate",
+    })
+    assert response.status_code == 503 and "temporarily unavailable" in response.json()["detail"]
+    assert "BREVO_API_KEY,AUTH_EMAIL_FROM,AUTH_PUBLIC_URL" in caplog.text
+    assert all(value not in caplog.text + response.text for value in (
+        "private-key-marker", "invalid-private-sender", "private-url-password", "misconfigured@example.com", PASSWORD,
+    ))
+    assert client.get("/health").status_code == 200
 
 
 def test_brevo_enforces_verification_for_existing_unverified_sessions(client, mailbox, monkeypatch):

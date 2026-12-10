@@ -14,6 +14,7 @@ from sqlalchemy import text
 from app.api import admin, analytics, auth, interviews, jobs, payments, resumes, users, voice
 from app.core.config import get_settings
 from app.db.database import Base, engine
+from app.services.auth_email import check_brevo_configuration
 from app.services.llm.openai_compatible_provider import OpenAICompatibleProvider
 from app.services.llm.service import get_llm_service
 from app.services.voice_service import GroqTranscriptionProvider
@@ -24,6 +25,8 @@ project_root = Path("/app") if (Path("/app") / "index.html").exists() else Path(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.enforce_email_otp:
+        check_brevo_configuration(settings)
     if settings.app_env == "development" and settings.database_url.startswith("sqlite"):
         Base.metadata.create_all(bind=engine)
     provider = get_llm_service().provider

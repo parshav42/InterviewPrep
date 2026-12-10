@@ -38,10 +38,9 @@ def validate_origin(request: Request) -> None:
         elif request.headers.get("sec-fetch-site") == "cross-site":
             raise HTTPException(403, "Request origin is not allowed")
     if origin is not None:
-        public_url = urlsplit(settings.auth_public_url)
         allowed = {*settings.cors_origins, f"{request.url.scheme}://{request.url.netloc}"}
-        if public_url.netloc:
-            allowed.add(f"{public_url.scheme}://{public_url.netloc}")
+        if public_origin := settings.auth_public_origin:
+            allowed.add(public_origin)
         if origin == "null" or origin not in allowed:
             raise HTTPException(403, "Request origin is not allowed")
 

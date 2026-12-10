@@ -21,7 +21,9 @@ os.environ["ELEVENLABS_API_KEY"] = ""
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
+from app.core.config import get_settings
 from app.db.database import Base, engine
 from app.main import app
 
@@ -38,3 +40,13 @@ def reset_database():
 def client():
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def brevo_settings(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
+    monkeypatch.setattr(settings, "brevo_api_key", SecretStr("test-brevo-key"))
+    monkeypatch.setattr(settings, "auth_email_from", "InterviewAI <accounts@example.com>")
+    monkeypatch.setattr(settings, "auth_public_url", "https://interview.example.com")
+    return settings

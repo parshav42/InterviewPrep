@@ -171,11 +171,12 @@ def test_guest_ownership_limits_and_expired_interview(client, monkeypatch):
     assert client.post("/api/auth/guest").status_code == 429
 
 
-def test_guest_conversion_preserves_ownership_while_verification_is_pending(client, monkeypatch):
+def test_guest_conversion_preserves_ownership_while_verification_is_pending(client, monkeypatch, brevo_settings):
+    monkeypatch.setattr(brevo_settings, "auth_email_provider", "disabled")
     headers = guest_headers(client.post("/api/auth/guest"))
     interview_id, resume_id = make_draft(client, headers)
     assert register_account(client, "already-registered@example.com").status_code == 201
-    monkeypatch.setattr(get_settings(), "auth_email_provider", "brevo")
+    monkeypatch.setattr(brevo_settings, "auth_email_provider", "brevo")
     monkeypatch.setattr(email_verification, "randbelow", lambda _: 42)
     delivered = []
     monkeypatch.setattr(auth_email, "send_auth_email", lambda email, subject, text, html: delivered.append((email, text)))
