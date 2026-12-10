@@ -23,7 +23,7 @@ InterviewAI helps you prepare for job interviews with practice sessions tailored
 ## How to use the website
 
 1. Open [InterviewAI](https://interviewai-backend-0hni.onrender.com/).
-2. Choose **Try as Guest** or sign in.
+2. Choose **Continue as guest** or sign in.
 3. Add your resume and the role you want to practice for.
 4. Start an interview and answer each question by voice or text.
 5. Review your feedback and use it to prepare for your next interview.

@@ -94,6 +94,10 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await expect(page.locator('#interviewer-voice')).toHaveText('Satish Khoche (default)');
   await page.locator('#prepare-interview').click();
   await expect(page.locator('#user-video')).toBeVisible();
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 768, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(768);
+  await page.setViewportSize(desktopViewport);
   const camera = await page.locator('#user-video').elementHandle();
   await expect(page.locator('.question-count')).toHaveText('Question 1');
   await expect(page.locator('#interview-welcome')).toContainText(/^Good (morning|afternoon|evening)!/);
@@ -187,6 +191,9 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await page.locator('#prepare-interview').click();
   await expect(page.locator('.question-count')).toHaveText('Question 1');
   await expect(page.locator('#live-transcript-text')).not.toContainText('partial browser prediction');
+  await page.getByRole('button', { name: 'End interview', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'End interview' }).click();
+  await expect(page.getByRole('button', { name: 'Interview credits and plans' })).toHaveText('3 credits');
 
   expect(pageErrors.filter(message => message.includes('ReferenceError'))).toEqual([]);
   expect(pageErrors).toEqual([]);
@@ -484,6 +491,12 @@ test('admin sign-in, refresh, logout, and sign-in again', async ({ page, request
   await page.getByLabel('Password').press('Enter');
   await expect(page.locator('#metrics')).toContainText('Total users');
   await expect(page.locator('#product-metrics')).toContainText('Unique visitors');
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 650 });
+  const recentUsers = page.getByRole('region', { name: 'Recent users' });
+  expect(await recentUsers.evaluate(table => table.scrollWidth > table.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.setViewportSize(desktopViewport);
   const filtering = page.waitForResponse(response => response.url().includes('/api/admin/product-analytics?') && response.ok());
   await page.getByRole('button', { name: 'Apply date filter' }).click();
   expect(new URL((await filtering).url()).searchParams.has('start')).toBe(true);

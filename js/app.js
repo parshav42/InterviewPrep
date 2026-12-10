@@ -78,10 +78,11 @@ function showToast(title, detail = '') { const toast = document.createElement('d
 function icon(name) { return icons[name]?.replace('<svg ', '<svg aria-hidden="true" focusable="false" ') || ''; }
 function formatTime(seconds) { return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`; }
 function userInitials() { return (state.user?.full_name || 'User').split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(); }
+function creditLabel(balance) { return `${balance} ${balance === 1 ? 'credit' : 'credits'}`; }
 function creditsMarkup() {
   const count = state.creditBalance;
   return `<button class="credit-button" type="button" data-buy aria-label="Interview credits and plans">
-    ${icon('spark')}<span>${count == null ? 'Credits' : `${count} ${count === 1 ? 'credit' : 'credits'}`}</span>
+    ${icon('spark')}<span data-credit-balance>${count == null ? 'Credits' : creditLabel(count)}</span>
   </button>`;
 }
 function brand(interactive = false, dark = false) {
@@ -120,7 +121,7 @@ function workspaceHeader() {
     <div class="topbar-actions">${creditsMarkup()}</div>
   </header>`;
 }
-function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', authMode: 'login', authSession: null, authMessage: '', emailActionToken: null, user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interviewDraft: null, interviewState: 'IDLE' }); }
+function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', authMode: 'login', authSession: null, authMessage: '', emailActionToken: null, user: null, creditBalance: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interviewDraft: null, interviewState: 'IDLE' }); }
 async function logout() {
   try {
     await authApi.logout();
@@ -131,16 +132,19 @@ async function logout() {
     showToast('Could not sign out', normalizeApiError(error));
   }
 }
-async function refreshCredits() {
-  try {
-    const profileResult = await userApi.profile().catch(() => null);
-    const credits = profileResult?.credits ?? (await userApi.credits().catch(() => ({ balance_interviews: 0 })));
-    const balance = Number(credits.balance_interviews ?? credits.balance_minutes ?? 0);
-    state.creditBalance = balance;
+function updateCreditBalance(credits) {
+  const balance = Number(credits.balance_interviews ?? credits.balance_minutes ?? 0);
+  state.creditBalance = balance;
+  document.querySelectorAll('[data-credit-balance]').forEach(element => {
+    element.textContent = creditLabel(balance);
+  });
+}
 
-    document.querySelectorAll('.credit-button span').forEach(element => {
-      element.textContent = `${balance} ${balance === 1 ? 'credit' : 'credits'}`;
-    });
+async function refreshCredits() {
+  const token = getSessionMarker();
+  try {
+    const credits = await userApi.credits();
+    if (token && token === getSessionMarker()) updateCreditBalance(credits);
   } catch (error) {
     console.error('refreshCredits failed', error);
   }
@@ -727,6 +731,7 @@ async function resultsFromApi() {
     ${id && state.user?.is_guest ? '<section class="card panel"><h2>Keep your interview results</h2><p class="subtle">Save your practice to an account and continue on another device.</p><button class="btn btn-primary" type="button" data-convert-guest>Create an account</button></section>' : ''}
   </main>`);
   const content = document.querySelector('#result-content');
+  window.scrollTo(0, 0);
   if (!id) {
     content.textContent = 'Choose an interview from History to view feedback.';
     return;
@@ -765,10 +770,11 @@ async function resultsFromApi() {
     ];
     content.innerHTML = `
       <section class="results-hero">
-        <div><p class="result-format">${escapeHtml(interview.interview_type)} · ${escapeHtml(interview.difficulty)}</p>
-          <h2>Interview complete</h2><p>${escapeHtml(feedback.summary)}</p>
+        <div class="result-intro"><p class="result-format">${escapeHtml(interview.interview_type)} · ${escapeHtml(interview.difficulty)}</p>
+          <h2>Interview complete</h2>
         </div>
         ${score == null ? '' : `<figure class="score-figure"><div class="score-ring" style="--result-score:${score}%"><strong>${score}</strong><span>/ 100</span></div><figcaption>Overall score</figcaption></figure>`}
+        <p class="result-summary">${escapeHtml(feedback.summary)}</p>
       </section>
       <div class="result-grid">
         ${feedbackList('What worked', 'check', 'mint', feedback.strengths, 'No strengths were recorded.')}
@@ -1616,9 +1622,9 @@ function accountHistory() {
 function resumeReviewPage() {
   const selected = getLatestResume();
   shell(`<main class="page resume-review-page">
-    ${pageHeading('Resume review', 'Practical, supportive suggestions to help your experience stand out.', `<button class="btn btn-primary" type="button" data-view="resume">${selected ? 'Upload another resume' : 'Upload your resume'} ${icon('arrow')}</button>`)}
+    ${pageHeading('Resume review', 'Practical, supportive suggestions to help your experience stand out.', `<button class="btn btn-primary" type="button" data-view="resume" ${selected ? 'data-replace-resume' : ''}>${selected ? 'Upload another resume' : 'Upload your resume'} ${icon('arrow')}</button>`)}
     ${selected ? `<section class="card panel">
-      <div class="panel-heading"><div><h2>${escapeHtml(selected.original_filename)}</h2><p class="subtle">Your latest uploaded resume</p></div></div>
+      <div class="review-file"><h2>${escapeHtml(selected.original_filename)}</h2><p class="subtle">Your latest uploaded resume</p></div>
       <section class="resume-review" aria-labelledby="resume-review-title">
         <h3 id="resume-review-title">Suggestions for you</h3>
         <p class="muted">Based on the details in your resume. Only use suggestions that are accurate for your experience.</p>
@@ -1631,7 +1637,7 @@ function resumeReviewPage() {
 function accountProfile() {
   const user = state.user || {};
   const currentResume = state.resumes[0] || null;
-  const creditsText = state.creditBalance == null ? '—' : `${state.creditBalance} ${state.creditBalance === 1 ? 'credit' : 'credits'}`;
+  const creditsText = state.creditBalance == null ? '—' : creditLabel(state.creditBalance);
   shell(`<main class="page settings-page">
     ${pageHeading('Settings', 'Manage your account, resume, and interview credits.')}
     <section class="card panel profile-card">
@@ -1643,7 +1649,7 @@ function accountProfile() {
       <div class="profile-row"><span class="tile-icon">${icon('file')}</span><div><strong>Saved resume</strong><small>${currentResume ? escapeHtml(currentResume.original_filename) : 'No resume uploaded'}</small></div>
         ${currentResume ? `<button class="btn btn-quiet" type="button" data-resume-remove="${escapeHtml(currentResume.id)}">Remove</button>` : '<button class="btn btn-secondary" type="button" data-view="resume">Upload resume</button>'}
       </div>
-      <div class="profile-row"><span class="tile-icon">${icon('spark')}</span><div><strong>Interview credits</strong><small>${creditsText}</small></div><button class="btn btn-secondary" type="button" data-buy>${user.is_guest ? 'Create an account' : 'View plans'}</button></div>
+      <div class="profile-row"><span class="tile-icon">${icon('spark')}</span><div><strong>Interview credits</strong><small data-credit-balance>${creditsText}</small></div><button class="btn btn-secondary" type="button" data-buy>${user.is_guest ? 'Create an account' : 'View plans'}</button></div>
     </section>
     ${user.is_guest ? '' : `<section class="card panel">
       <h2>Account security</h2>
@@ -1716,8 +1722,8 @@ async function loadUserData() {
   try {
     const [user, credits, resumes, jobs, interviews] = await Promise.all([userApi.profile(), userApi.credits(), resumeApi.list(), jobApi.list(), interviewApi.history()]);
     if (token !== getSessionMarker()) return;
-    const balance = Number(credits.balance_interviews ?? credits.balance_minutes ?? 0);
-    Object.assign(state, { user, creditBalance: balance, resumes, jobs, interviews });
+    Object.assign(state, { user, resumes, jobs, interviews });
+    updateCreditBalance(credits);
     if (!['auth', 'results', 'interview'].includes(state.view)) render();
   } catch (error) {
     if (token === getSessionMarker()) showToast('Could not load your account', normalizeApiError(error));
@@ -1890,6 +1896,10 @@ function bindEvents() {
     if (state.view === 'interview' && nextView !== 'interview') {
       showLeaveWarning(nextView);
       return;
+    }
+    if (nextView === 'resume' && state.view !== 'resume' && !state.resumeUploading) {
+      state.resumeReplacing = button.hasAttribute('data-replace-resume');
+      state.resumeError = null;
     }
     if (nextView === 'setup' && state.view !== 'setup') analyticsApi.setupStarted().catch(() => {});
     state.view = nextView;

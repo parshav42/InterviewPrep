@@ -101,7 +101,7 @@ function renderUserDetail(user) {
     if (container) container.appendChild(block);
     return block;
   })();
-  const resumeButton = user.resume ? `<button type="button" class="btn btn-primary" data-resume-download="${escapeHtml(user.resume.download_url)}" data-resume-name="${escapeHtml(user.resume.filename || 'resume.pdf')}">Download resume PDF</button>` : '<span class="muted">No resume uploaded</span>';
+  const resumeButton = user.resume ? `<button type="button" class="btn btn-primary" data-resume-download="${escapeHtml(user.resume.download_url)}" data-resume-name="${escapeHtml(user.resume.filename || 'resume.pdf')}">Download resume</button>` : '<span class="muted">No resume uploaded</span>';
   const bundleButton = `<button type="button" class="btn btn-secondary" data-download-all="${escapeHtml(user.id)}" data-bundle-name="${escapeHtml((user.full_name || user.email || 'user').replace(/\s+/g, '_') + '_bundle.zip')}">Download all</button>`;
   const mediaMarkup = (user.media || []).length ? user.media.map(media => `
     <div class="card" style="padding:12px 14px; margin-top:10px;">
@@ -186,7 +186,7 @@ function renderDashboard(dashboard, users, userTotal) {
   document.querySelector('#users').innerHTML = users.length ? users.map(user => {
     const initials = escapeHtml(user.avatar_initials || (user.full_name || user.email || 'U').slice(0, 2).toUpperCase());
     const resumeName = user.resume_filename ? escapeHtml(user.resume_filename) : 'No resume';
-    const resumeLink = user.resume_url ? `<button type="button" class="btn btn-quiet" data-resume-download="${escapeHtml(user.resume_url)}" data-resume-name="${escapeHtml(user.resume_filename || 'resume.pdf')}" style="display:inline-block;margin-top:6px;">${resumeName}</button>` : '<span class="muted" style="display:inline-block;margin-top:6px;">No resume</span>';
+    const resumeLink = user.resume_url ? `<button type="button" class="btn btn-quiet" data-resume-download="${escapeHtml(user.resume_url)}" data-resume-name="${escapeHtml(user.resume_filename || 'resume.pdf')}" title="${resumeName}" style="display:inline-block;margin-top:6px;">${resumeName}</button>` : '<span class="muted" style="display:inline-block;margin-top:6px;">No resume</span>';
     const detailButton = `<button type="button" class="btn btn-secondary" data-user-detail="${escapeHtml(user.id)}" style="margin-left:8px;">View profile</button>`;
     return `<tr><td><div style="display:flex;align-items:center;gap:10px;min-width:220px"><span style="display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#e0e7ff,#c7d2fe);color:#1f2937;font-weight:700;font-size:12px;">${initials}</span><div><div class="role">${escapeHtml(user.full_name || 'Unknown user')}</div>${resumeLink}</div></div></td><td class="muted">${escapeHtml(user.email)}</td><td class="muted">${formatDate(user.created_at)}</td><td>${escapeHtml(user.role)}</td><td><span class="status">${user.is_active ? 'Active' : 'Inactive'}</span></td><td>${detailButton}</td></tr>`;
   }).join('') : emptyRow(6, 'No users yet.');

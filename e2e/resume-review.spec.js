@@ -25,7 +25,8 @@ test('resume review is available below History in the workspace sidebar', async 
 
   const resume = {
     id: 'saved-resume',
-    original_filename: 'resume.pdf',
+    original_filename: 'AveryMorganSeniorBackendPlatformSoftwareEngineeringResumeDecember2026.pdf',
+    file_size: 1024,
     parsed_profile_json: {
       resume_review_status: 'basic',
       resume_improvements: ['Connect a listed skill to a project where you used it.'],
@@ -51,4 +52,11 @@ test('resume review is available below History in the workspace sidebar', async 
   await expect(page.locator('#resume-review')).toContainText('Your AI review is in progress');
   await expect(page.locator('#resume-review')).toContainText('Describe the API you built with FastAPI');
   await expect(page.getByRole('button', { name: 'Retry AI review' })).toBeHidden();
+
+  await page.setViewportSize({ width: 320, height: 650 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.getByRole('button', { name: 'Upload another resume' }).click();
+  await expect(page.getByRole('button', { name: 'Browse files' })).toBeVisible();
+  await page.getByRole('button', { name: 'Use saved resume' }).click();
+  await expect(page.getByText(resume.original_filename, { exact: true })).toBeVisible();
 });
