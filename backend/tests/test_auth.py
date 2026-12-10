@@ -28,12 +28,12 @@ def mailbox(monkeypatch, brevo_settings):
     mail = []
 
     def send(email, subject, text, html=None):
-        if subject == "Your InterviewAI verification code":
-            assert "5 minutes" in text and "https://" not in text
-            code = re.search(r"Your verification code is ([0-9]{6})\.", text)
+        if subject == "Verify your InterviewAI account":
+            assert "This code expires in 5 minutes." in text and "https://" not in text
+            code = re.search(r"using this code:\n\n([0-9]{6})", text)
             assert code is not None
             assert "InterviewAI" in html and code[1] in html
-            mail.append({"code": code[1]})
+            mail.append({"code": code[1], "subject": subject, "text": text, "html": html})
             return
         link = urlsplit(next(line for line in text.splitlines() if line.startswith("https://")))
         assert not link.query
@@ -131,10 +131,15 @@ def test_verification_code_expiry_rotation_and_reuse(client, mailbox, monkeypatc
     issued_codes = iter([42, 12345, 12345, 654321])
     monkeypatch.setattr(email_verification, "randbelow", lambda _: next(issued_codes))
     email = "verify@example.com"
-    registered = register_account(client, email)
+    registered = register_account(client, email, name="Avery Chen")
     proof = registered.json()["email_verification_token"]
     assert registered.json()["verification"] == {"expires_in": 300, "resend_in": 60}
     assert mailbox[-1]["code"] == "000042" and "000042" not in registered.text
+    assert mailbox[-1]["subject"] == "Verify your InterviewAI account"
+    assert "Hello, Avery Chen." in mailbox[-1]["text"]
+    assert "Hello, Avery Chen." in mailbox[-1]["html"]
+    assert "Never share this code" in mailbox[-1]["text"]
+    assert "did not request account registration" in mailbox[-1]["text"]
     assert "set-cookie" not in registered.headers
     assert client.get("/api/user/profile").status_code == 401
     assert login_account(client, email).status_code == 403
@@ -225,14 +230,20 @@ def test_brevo_adapter_sends_branded_email(monkeypatch, caplog, brevo_settings):
     caplog.set_level(logging.INFO, logger=auth_email.logger.name)
     original_client = httpx.Client
 
+    with SessionLocal() as db:
+        db.add(User(email="recipient@example.com", full_name="Avery Chen"))
+        db.commit()
+
     def provider(request):
         assert request.method == "POST" and str(request.url) == "https://api.brevo.com/v3/smtp/email"
         assert request.headers["api-key"] == "test-brevo-key"
         payload = json.loads(request.content)
         assert payload["sender"] == {"name": "InterviewAI", "email": "accounts@example.com"}
         assert payload["to"] == [{"email": "recipient@example.com"}]
-        if payload["subject"] == "Your InterviewAI verification code":
-            assert "000042" in payload["htmlContent"] and "textContent" not in payload
+        if payload["subject"] == "Verify your InterviewAI account":
+            assert "000042" in payload["htmlContent"] and "000042" in payload["textContent"]
+            assert "Hello, Avery Chen." in payload["htmlContent"]
+            assert "https://interview.example.com/css/artwork/logo-dark.svg" in payload["htmlContent"]
         else:
             assert payload["textContent"] == "One-time link" and "htmlContent" not in payload
         return httpx.Response(201, json={"messageId": "mock-message"})
@@ -259,7 +270,7 @@ def test_delivery_failure_is_private_and_retry_recovers(client, monkeypatch, cap
 
     def provider(request):
         payload = json.loads(request.content)
-        assert "htmlContent" in payload and "textContent" not in payload
+        assert "htmlContent" in payload and "textContent" in payload
         code = re.search(r">([0-9]{6})</p>", payload["htmlContent"])[1]
         sent.append(code)
         if len(sent) == 1:
