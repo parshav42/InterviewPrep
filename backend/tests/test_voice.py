@@ -213,9 +213,19 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     assert introduction.headers["content-type"] == "audio/mpeg"
     assert json.loads(requests[-1].content)["text"] == f"{welcome} {text}"
 
+    acknowledgment = {"text": "Mm-hmm.", "interview_id": str(interview_id)}
+    request_count = len(requests)
+    assert client.post("/api/voice/synthesize", headers=other, json=acknowledgment).content.startswith(b"RIFF")
+    assert len(requests) == request_count
+    cue = client.post("/api/voice/synthesize", headers=owner, json=acknowledgment)
+    assert cue.headers["content-type"] == "audio/mpeg"
+    assert json.loads(requests[-1].content)["text"] == "Mm-hmm."
+
     with SessionLocal() as db:
         db.get(Interview, interview_id).status = InterviewStatus.COMPLETED
         db.commit()
+    assert client.post("/api/voice/synthesize", headers=owner, json=acknowledgment).content.startswith(b"RIFF")
+    assert len(requests) == request_count + 1
     closing = client.post("/api/voice/synthesize", headers=owner, json={
         "text": INTERVIEW_CLOSING_TEXT, "interview_id": str(interview_id),
     })
@@ -280,6 +290,10 @@ def test_interview_type_selects_the_voice_for_greeting_and_closing(client, monke
             "text": f"{welcome['welcome_text']} {question['question_text']}", "question_id": question["id"],
         })
         assert greeting.headers["content-type"] == "audio/mpeg"
+        acknowledgment = client.post("/api/voice/synthesize", headers=headers, json={
+            "text": "Okay.", "interview_id": interview_id,
+        })
+        assert acknowledgment.headers["content-type"] == "audio/mpeg"
         assert client.post(f"/api/interviews/{interview_id}/end", headers=headers).status_code == 200
         closing = client.post("/api/voice/synthesize", headers=headers, json={
             "text": INTERVIEW_CLOSING_TEXT, "interview_id": interview_id,
@@ -287,7 +301,7 @@ def test_interview_type_selects_the_voice_for_greeting_and_closing(client, monke
         assert closing.headers["content-type"] == "audio/mpeg"
 
     assert [request.url.path for request in requests] == [
-        f"/v1/text-to-speech/{name.lower()}-voice" for _, _, name in voices for _ in range(2)
+        f"/v1/text-to-speech/{name.lower()}-voice" for _, _, name in voices for _ in range(3)
     ]
     settings.elevenlabs_voice_id_sudhir = ""
     fallback = client.post("/api/interviews", headers=headers, json={**payload, "interview_type": "Technical"})

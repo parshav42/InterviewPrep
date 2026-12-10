@@ -40,6 +40,7 @@ router = APIRouter(prefix="/api/voice", tags=["voice"])
 logger = logging.getLogger(__name__)
 live_transcription_slots = BoundedSemaphore(2)
 WelcomePeriod = Literal["morning", "afternoon", "evening"]
+LISTENING_ACKNOWLEDGMENTS = {"Mm-hmm.", "Okay."}
 
 
 def welcome_message(period: WelcomePeriod, interviewer_voice: InterviewerVoice | None) -> str:
@@ -122,17 +123,23 @@ def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> 
         allowed_phrases = {question, clean_question}
         allowed_phrases.update(f"{welcome_message(period, voice)} {clean_question}" for period in get_args(WelcomePeriod))
         return (request.text, voice) if request.text in allowed_phrases else None
-    if request.interview_id and request.text == INTERVIEW_CLOSING_TEXT:
-        completed = db.execute(
+    if request.interview_id:
+        if request.text in LISTENING_ACKNOWLEDGMENTS:
+            status = InterviewStatus.IN_PROGRESS
+        elif request.text == INTERVIEW_CLOSING_TEXT:
+            status = InterviewStatus.COMPLETED
+        else:
+            return None
+        interview = db.execute(
             select(Interview.interviewer_voice).where(
                 Interview.id == request.interview_id,
                 Interview.user_id == user_id,
-                Interview.status == InterviewStatus.COMPLETED,
+                Interview.status == status,
             )
         ).one_or_none()
-        if completed:
-            voice = InterviewerVoice(completed.interviewer_voice) if completed.interviewer_voice else None
-            return INTERVIEW_CLOSING_TEXT, voice
+        if interview:
+            voice = InterviewerVoice(interview.interviewer_voice) if interview.interviewer_voice else None
+            return request.text, voice
     return None
 
 

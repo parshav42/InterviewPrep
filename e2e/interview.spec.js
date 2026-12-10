@@ -7,6 +7,7 @@ function pdfFixture() {
 }
 
 test('fake-media authenticated interview flow', async ({ page, request }) => {
+  await page.clock.install({ time: new Date() });
   const email = `e2e-${Date.now()}@example.com`;
   const register = await request.post('/api/auth/register', { data: { email, password, full_name: 'E2E Candidate' } });
   expect(register.status()).toBe(201);
@@ -41,6 +42,14 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
     };
     window.speechSynthesis.cancel = () => {};
     Object.defineProperty(window.speechSynthesis, 'speaking', { configurable: true, get: () => false });
+    const playAudio = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this.tagName === 'AUDIO' && this.volume === 0.25) {
+        window.__acknowledgments = (window.__acknowledgments || 0) + 1;
+        return Promise.resolve();
+      }
+      return playAudio.call(this);
+    };
     class FakeRecognition {
       constructor() { window.__recognition = this; }
       start() { window.__voiceOrder.push('recognition-start'); window.__recognitionStarted = true; this.onstart?.(); }
@@ -83,12 +92,27 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
     'I am a backend developer interested in keeping production services reliable.',
     'I built a machine learning pipeline and measured its latency before release.',
   ];
+  const clip = page.waitForResponse(response => response.url().endsWith('/api/voice/synthesize')
+    && response.request().postDataJSON()?.text === 'Mm-hmm.');
+  const recognize = (transcript, isFinal = false) => page.evaluate(({ transcript, isFinal }) => {
+    window.__recognition.onresult?.({ resultIndex: 0, results: [{ isFinal, 0: { transcript } }] });
+  }, { transcript, isFinal });
+  await recognize(answers[0]);
+  expect((await clip).ok()).toBeTruthy();
+  expect(await page.evaluate(() => window.__acknowledgments || 0)).toBe(0);
+  for (let index = 0; index < 6; index += 1) {
+    await page.clock.runFor(900);
+    await recognize(answers[0]);
+  }
+  await expect.poll(() => page.evaluate(() => window.__acknowledgments || 0)).toBe(1);
+  await recognize('Mm-hmm.', true);
+  await expect(page.locator('#live-transcript-text')).toHaveText(answers[0]);
+  expect(answerRequests).toHaveLength(0);
+
   for (let index = 0; index < answers.length; index += 1) {
     await expect(page.locator('#stage-status')).toContainText('Listening');
     const answerResponse = page.waitForResponse(response => response.url().includes('/answer') && response.request().method() === 'POST', { timeout: 10000 });
-    await page.evaluate(({ answer, isFinal }) => {
-      window.__recognition.onresult?.({ resultIndex: 0, results: [{ isFinal, 0: { transcript: answer } }] });
-    }, { answer: answers[index], isFinal: index !== 1 });
+    await recognize(answers[index], index !== 1);
     const response = await answerResponse;
     expect(response.ok()).toBeTruthy();
     expect(response.request().postDataJSON().answer_text).toBe(answers[index]);
@@ -182,6 +206,10 @@ test('question playback and microphone recording recover from browser speech fai
     let blocked = false;
     HTMLMediaElement.prototype.play = function () {
       if (this.tagName === 'AUDIO') {
+        if (this.volume === 0.25) {
+          window.__recordedAcknowledgments = (window.__recordedAcknowledgments || 0) + 1;
+          return Promise.resolve();
+        }
         if (!blocked) {
           blocked = true;
           return Promise.reject(new DOMException('Playback needs a gesture', 'NotAllowedError'));
@@ -288,11 +316,14 @@ test('question playback and microphone recording recover from browser speech fai
   await expect(page.locator('#live-transcript-text')).toHaveText('I take ownership of releases');
   await expect(page.locator('.question-count')).toHaveText('Question 2');
   expect(audioUploads).toHaveLength(2);
+  await page.clock.runFor(5300);
+  expect(await page.evaluate(() => window.__recordedAcknowledgments || 0)).toBe(0);
   const liveAnswered = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST', { timeout: 20000 });
   await page.evaluate(() => {
     window.__steadyMicNoise = true;
     window.__speakingIntoMic = false;
   });
+  await expect.poll(() => page.evaluate(() => window.__recordedAcknowledgments || 0)).toBe(1);
   const liveResponse = await liveAnswered;
   expect(liveResponse.ok(), await liveResponse.text()).toBeTruthy();
   expect(liveResponse.request().postDataJSON().answer_text).toBe(liveAnswer);

@@ -9,6 +9,14 @@ const STEADY_SOUND_MS = 350;
 const RECORDING_PRE_ROLL_MS = 1500;
 const LIVE_TRANSCRIPTION_IDLE_MS = 3000;
 const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 22000;
+const ACKNOWLEDGMENT_MIN_SPEECH_MS = 5000;
+const ACKNOWLEDGMENT_PAUSE_MS = 240;
+const ACKNOWLEDGMENT_MAX_PLAYBACK_MS = 750;
+const ACKNOWLEDGMENT_ECHO_MS = 1700;
+const ACKNOWLEDGMENTS = [
+  { text: 'Mm-hmm.', echo: /^(?:m+\s*h+m+|h+m+|uh huh)$/ },
+  { text: 'Okay.', echo: /^(?:okay|ok)$/ },
+];
 
 export class BrowserTextToSpeechProvider {
   constructor() {
@@ -119,6 +127,79 @@ export class BrowserTextToSpeechProvider {
   }
 }
 
+export class ListeningAcknowledgments {
+  constructor(interviewId) {
+    this.interviewId = interviewId;
+    this.clips = new Map();
+    this.nextClip = 0;
+    this.echoUntil = 0;
+  }
+
+  noteSpeech() {
+    if (this.played || !window.Audio) return;
+    this.speechStartedAt ??= performance.now();
+    if (!this.request) this.loadClips();
+    if (performance.now() - this.speechStartedAt < ACKNOWLEDGMENT_MIN_SPEECH_MS) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.play(), ACKNOWLEDGMENT_PAUSE_MS);
+  }
+
+  loadClips() {
+    this.request = new AbortController();
+    const { signal } = this.request;
+    for (const cue of ACKNOWLEDGMENTS) {
+      voiceApi.synthesize(cue.text, { interviewId: this.interviewId, signal }).then(blob => {
+        if (signal.aborted) return;
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audio.volume = 0.25;
+        this.clips.set(cue, { audio, url });
+      }).catch(() => {});
+    }
+  }
+
+  play() {
+    const cue = ACKNOWLEDGMENTS[this.nextClip];
+    const clip = this.clips.get(cue);
+    if (!clip) return;
+    this.played = true;
+    this.activeAudio = clip.audio;
+    clip.audio.currentTime = 0;
+    this.timer = setTimeout(() => this.pause(), ACKNOWLEDGMENT_MAX_PLAYBACK_MS);
+    clip.audio.play().then(() => {
+      if (this.activeAudio !== clip.audio) return;
+      this.lastCue = cue;
+      this.echoUntil = performance.now() + ACKNOWLEDGMENT_ECHO_MS;
+      this.nextClip = (this.nextClip + 1) % ACKNOWLEDGMENTS.length;
+    }).catch(() => {});
+  }
+
+  isEcho(text) {
+    if (performance.now() >= this.echoUntil) return false;
+    return this.lastCue.echo.test(text.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim());
+  }
+
+  pause() {
+    clearTimeout(this.timer);
+    this.activeAudio?.pause();
+    this.activeAudio = null;
+    this.speechStartedAt = null;
+  }
+
+  reset() {
+    this.pause();
+    this.played = false;
+    this.echoUntil = 0;
+  }
+
+  dispose() {
+    this.pause();
+    this.request?.abort();
+    for (const { url } of this.clips.values()) URL.revokeObjectURL(url);
+    this.clips.clear();
+  }
+}
+
 class LiveTranscription {
   constructor(onTranscript) {
     this.onTranscript = onTranscript;
@@ -221,7 +302,7 @@ export class RecordedSpeechProvider {
   get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
 
-  start(stream, { silenceMs, onSpeech, onTranscript, onSilence, onIdleLimit, onError }) {
+  start(stream, { silenceMs, onSpeech, onSpeechActivity, onTranscript, onSilence, onIdleLimit, onError }) {
     this.stop();
     const supportedMime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
       .find(mime => MediaRecorder.isTypeSupported?.(mime));
@@ -293,6 +374,7 @@ export class RecordedSpeechProvider {
             this.liveTranscription?.begin();
             onSpeech();
           }
+          onSpeechActivity?.();
         }
       } else {
         activeFrames = Math.max(0, activeFrames - 1);

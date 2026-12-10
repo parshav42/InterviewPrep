@@ -1,6 +1,6 @@
 import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-15';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-18';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-19';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -640,8 +640,13 @@ function clearSilenceTimer() { if (state.silenceTimer) { clearTimeout(state.sile
 
 function stopListening() {
   clearSilenceTimer();
+  state.listeningAcknowledgments?.pause();
   state.speechRecognition?.stop();
   state.recordedSpeech?.stop();
+}
+
+function noteListeningSpeech() {
+  if (state.speaker) state.listeningAcknowledgments?.noteSpeech();
 }
 
 function normalizeSpeechText(value) { return value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim(); }
@@ -664,6 +669,7 @@ function usesTextAnswer() {
 }
 
 function setActiveQuestion(question) {
+  state.listeningAcknowledgments?.reset();
   Object.assign(state, {
     currentQuestionId: question.id,
     remoteQuestion: question.question_text.replace(/^Hi [^,\r\n]+, welcome\. /, ''),
@@ -767,15 +773,17 @@ function beginListening() {
   state.speechRecognition.start({
     onStart: () => { state.microphoneStatus = 'LISTENING'; updateRealtimeStatus('Listening...'); },
     onInterim: transcript => {
-      if (usesTextAnswer() || state.micPaused || state.processingAnswer || isQuestionEcho(transcript)) return;
+      if (usesTextAnswer() || state.micPaused || state.processingAnswer || isQuestionEcho(transcript)
+          || state.listeningAcknowledgments?.isEcho(transcript)) return;
       state.interimTranscript = transcript;
       state.microphoneStatus = 'USER_SPEAKING';
       setRealtimeState('USER_SPEAKING', 'Listening...');
       updateRealtimeTranscript();
       scheduleAnswerSubmission();
+      noteListeningSpeech();
     },
     onFinal: transcript => {
-      if (usesTextAnswer() || state.micPaused || state.processingAnswer) return;
+      if (usesTextAnswer() || state.micPaused || state.processingAnswer || state.listeningAcknowledgments?.isEcho(transcript)) return;
       if (isQuestionEcho(transcript)) {
         console.log('[echo-filter] discarded STT result matching question');
         state.interimTranscript = '';
@@ -789,6 +797,7 @@ function beginListening() {
       setRealtimeState('USER_SPEAKING', 'Listening...');
       updateRealtimeTranscript();
       scheduleAnswerSubmission();
+      noteListeningSpeech();
     },
     onEnd: () => {
       if (spokenAnswer()) {
@@ -804,6 +813,7 @@ function beginRecordedAnswer() {
   if (state.view !== 'interview' || usesTextAnswer() || state.processingAnswer || state.micPaused) return;
   state.preferRecording = true;
   clearSilenceTimer();
+  state.listeningAcknowledgments?.pause();
   state.speechRecognition?.stop();
   state.transcript = spokenAnswer();
   state.interimTranscript = '';
@@ -829,7 +839,9 @@ function beginRecordedAnswer() {
         clearSilenceTimer();
         setRealtimeState('USER_SPEAKING', 'Listening to your answer…');
       },
+      onSpeechActivity: noteListeningSpeech,
       onTranscript: text => {
+        if (state.listeningAcknowledgments?.isEcho(text)) return;
         state.recordingPreview = isQuestionEcho(text) ? '' : text.trim();
         updateRealtimeTranscript();
       },
@@ -867,6 +879,7 @@ async function submitRecordedAnswer() {
   const controller = new AbortController();
   state.transcriptionRequest = controller;
   clearSilenceTimer();
+  state.listeningAcknowledgments?.pause();
   state.processingAnswer = true;
   state.retryVoiceAnswer = false;
   setRealtimeState('PROCESSING_ANSWER', 'Transcribing your answer…');
@@ -1059,6 +1072,7 @@ async function initializeRealtimeInterview() {
     return;
   }
   const id = state.interviewId;
+  state.listeningAcknowledgments = new ListeningAcknowledgments(id);
   const cameraRequest = toggleCamera();
   const settingsRequest = voiceApi.settings({
     period: state.welcomePeriod, interviewerVoice: state.interviewerVoice, signal: AbortSignal.timeout?.(2000),
@@ -1154,6 +1168,7 @@ async function toggleMicrophone() {
     state.transcript = spokenAnswer();
     state.interimTranscript = '';
     clearSilenceTimer();
+    state.listeningAcknowledgments?.pause();
     state.speechRecognition?.stop();
     state.recordedSpeech?.pause();
     if (['AI_THINKING', 'AI_SPEAKING'].includes(state.interviewState)) updateRealtimeMediaUi();
@@ -1172,6 +1187,8 @@ async function toggleMicrophone() {
 
 function cleanupRealtimeInterview() {
   stopListening();
+  state.listeningAcknowledgments?.dispose();
+  state.listeningAcknowledgments = null;
   state.transcriptionRequest?.abort();
   state.transcriptionRequest = null;
   state.pendingRecording = null;
@@ -1748,6 +1765,7 @@ function bindEvents() {
     state.speaker = !state.speaker;
     if (!state.speaker) {
       state.textToSpeech?.stop();
+      state.listeningAcknowledgments?.pause();
       if (['AI_THINKING', 'AI_SPEAKING'].includes(state.interviewState)) beginListening();
     }
     updateRealtimeMediaUi();
