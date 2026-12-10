@@ -294,6 +294,26 @@ textarea { resize: vertical; }
 .profile-row strong, .profile-row small { display: block; }
 .danger-zone { max-width: 790px; display: flex; align-items: center; gap: 14px; justify-content: space-between; margin-top: 15px; border-color: #f0d9e0; }
 .danger-zone p { margin-top: 5px; }
+.product-feedback {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 20px; margin-bottom: 16px;
+}
+.product-feedback .subtle { margin-top: 4px; }
+.rating-stars { display: flex; min-width: 0; margin: 0; padding: 0; border: 0; }
+.rating-stars button {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  border: 0; border-radius: 10px; background: transparent; color: var(--muted);
+}
+.rating-stars svg { width: 26px; height: 26px; }
+.rating-stars button.selected svg, .rating-stars button:has(~ button.selected) svg {
+  fill: #f7c858; stroke: #855413;
+}
+@media (hover: hover) {
+  .rating-stars button:enabled:hover { background: #fff4d9; }
+  .rating-stars button:enabled:hover svg, .rating-stars button:has(~ button:enabled:hover) svg {
+    fill: #f7c858; stroke: #855413;
+  }
+}
 .results-hero { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 22px; border-radius: 22px; padding: clamp(18px, 3vw, 38px); }
 .results-hero h2 { margin: 6px 0 8px; font-size: clamp(27px, 4vw, 42px); }
 .results-hero p { max-width: 68ch; color: #ece3fc; }
@@ -456,6 +476,3 @@ dialog::backdrop { background: #160d29aa; backdrop-filter: blur(4px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
-
-#product-feedback-form select { width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: white; color: inherit; }
-#product-feedback-form textarea { min-height: 84px; }

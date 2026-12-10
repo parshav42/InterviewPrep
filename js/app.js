@@ -30,6 +30,7 @@ const icons = {
   chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v17h18M7 15l4-4 4 2 5-6m-4 0h4v4"/></svg>',
   job: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V4h8v3m-13 5h18m-11 0v2h4v-2"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>',
+  star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="m12 2.5 2.9 6 6.6 1-4.8 4.7 1.1 6.6L12 17.7l-5.8 3.1 1.1-6.6-4.8-4.7 6.6-1Z"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   keyboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.1m4.9 0h.1m4.9 0h.1M8 14h8"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 5v14l11-7Z"/></svg>',
@@ -677,62 +678,44 @@ function feedbackList(title, glyph, tone, entries, empty) {
   </section>`;
 }
 function productFeedbackMarkup() {
-  const rating = (name, label, required = false) => `<div class="field">
-    <label for="product-${name}">${label}</label>
-    <select id="product-${name}" name="${name}" ${required ? 'required' : ''}>
-      <option value="">${required ? 'Select a rating' : 'Optional'}</option>
-      ${[1, 2, 3, 4, 5].map(value => `<option value="${value}">${value} / 5</option>`).join('')}
-    </select></div>`;
-  return `<section class="card panel">
-    <h2>How was your interview?</h2>
-    <p class="subtle">Optional. Your feedback goes to the InterviewAI team.</p>
-    <form id="product-feedback-form">
-      <div class="form-row">
-        ${rating('satisfaction', 'Overall satisfaction', true)}
-        ${rating('voice_quality', 'Voice recognition quality')}
-        ${rating('interviewer_quality', 'Interviewer quality')}
-      </div>
-      <div class="field"><label for="product-problem">Problems encountered</label>
-        <select id="product-problem" name="problem"><option value="">None or optional</option>
-          <option value="microphone">Microphone</option><option value="transcription">Transcription</option>
-          <option value="interviewer_audio">Interviewer audio</option><option value="questions">Questions</option>
-          <option value="other">Other</option></select>
-      </div>
-      <div class="field"><label for="product-suggestions">Suggestions for improvement</label>
-        <textarea id="product-suggestions" name="suggestions" rows="3" maxlength="2000"></textarea>
-      </div>
-      <div class="field"><label for="product-email">Email for follow-up (optional)</label>
-        <input id="product-email" type="email" name="contact_email" maxlength="320" autocomplete="email">
-      </div>
+  return `<section class="card panel product-feedback" id="product-feedback" aria-labelledby="product-feedback-title" hidden>
+    <div>
+      <h2 id="product-feedback-title">How was your interview?</h2>
+      <p class="subtle" role="status">Select a star to send your rating.</p>
       <p class="form-error" role="alert"></p>
-      <button class="btn btn-secondary" type="submit">Send feedback</button>
-    </form>
+    </div>
+    <fieldset class="rating-stars" aria-label="Overall satisfaction">
+      ${[1, 2, 3, 4, 5].map(value => `<button type="button" value="${value}" aria-label="${value} ${value === 1 ? 'star' : 'stars'} out of 5">${icon('star')}</button>`).join('')}
+    </fieldset>
   </section>`;
 }
 
-function bindProductFeedback(form, id) {
-  if (!form) return;
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const fields = new FormData(form);
-    const submit = form.querySelector('[type="submit"]');
-    const error = form.querySelector('[role="alert"]');
-    submit.disabled = true;
+function bindProductFeedback(section, id, submitted) {
+  const stars = section.querySelector('fieldset');
+  const status = section.querySelector('[role="status"]');
+  const error = section.querySelector('[role="alert"]');
+  const showThanks = () => {
+    status.textContent = 'Thanks for sharing your feedback.';
+    stars.hidden = true;
+  };
+  if (submitted) showThanks();
+  section.hidden = false;
+
+  stars.addEventListener('click', async event => {
+    const star = event.target.closest('button');
+    if (!star || stars.disabled) return;
+    stars.disabled = true;
+    star.classList.add('selected');
+    status.textContent = 'Saving your rating…';
     error.textContent = '';
     try {
-      await interviewApi.productFeedback(id, {
-        satisfaction: Number(fields.get('satisfaction')),
-        voice_quality: Number(fields.get('voice_quality')) || null,
-        interviewer_quality: Number(fields.get('interviewer_quality')) || null,
-        problems: fields.get('problem') ? [fields.get('problem')] : [],
-        suggestions: fields.get('suggestions').trim() || null,
-        contact_email: fields.get('contact_email').trim() || null,
-      });
-      if (form.isConnected) form.outerHTML = '<p role="status">Thanks for sharing your feedback.</p>';
+      await interviewApi.productFeedback(id, { satisfaction: Number(star.value) });
+      showThanks();
     } catch (failure) {
-      error.textContent = normalizeApiError(failure);
-    } finally {
-      submit.disabled = false;
+      status.textContent = 'Select a star to try again.';
+      error.textContent = normalizeApiError(failure, 'Could not save your rating.');
+      star.classList.remove('selected');
+      stars.disabled = false;
     }
   });
 }
@@ -741,12 +724,11 @@ async function resultsFromApi() {
   const id = state.interviewId;
   shell(`<main class="page results-page">
     ${pageHeading('Interview feedback', '', '<button class="btn btn-primary" data-view="resume">Practice again ' + icon('arrow') + '</button>')}
+    ${id ? productFeedbackMarkup() : ''}
     <div id="result-content"><p class="card panel muted" role="status">Loading feedback…</p></div>
     ${id && state.user?.is_guest ? '<section class="card panel"><h2>Keep your interview results</h2><p class="subtle">Save your practice to an account and continue on another device.</p><button class="btn btn-primary" type="button" data-convert-guest>Create an account</button></section>' : ''}
-    ${id ? productFeedbackMarkup() : ''}
   </main>`);
   const content = document.querySelector('#result-content');
-  bindProductFeedback(document.querySelector('#product-feedback-form'), id);
   if (!id) {
     content.textContent = 'Choose an interview from History to view feedback.';
     return;
@@ -755,9 +737,9 @@ async function resultsFromApi() {
     const deadline = performance.now() + FEEDBACK_POLL_TIMEOUT_MS;
     const read = () => retryTransientInterviewRequest(() => requestWithTimeout(signal => interviewApi.get(id, signal)));
     let interview = await read();
-    if (interview.product_feedback_submitted) {
-      const form = content.parentElement?.querySelector('#product-feedback-form');
-      if (form) form.outerHTML = '<p role="status">Thanks for sharing your feedback.</p>';
+    if (!content.isConnected) return;
+    if (interview.status === 'COMPLETED') {
+      bindProductFeedback(content.parentElement.querySelector('#product-feedback'), id, interview.product_feedback_submitted);
     }
     while (content.isConnected && interview.status === 'COMPLETED' && !interview.final_feedback_json && performance.now() < deadline) {
       content.querySelector('[role="status"]').textContent = 'Preparing your interview feedback…';

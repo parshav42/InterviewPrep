@@ -594,14 +594,28 @@ test('guest can practise, leave optional feedback, and keep history when creatin
   await expect(page.locator('.question-count')).toHaveText('Question 2');
   await page.getByRole('button', { name: 'End interview', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'End interview' }).click();
+  const rating = page.getByRole('region', { name: 'How was your interview?' });
+  await expect(rating).toBeVisible();
+  await expect(page.locator('#product-feedback + #result-content')).toBeVisible();
+  await expect(rating.getByRole('button')).toHaveCount(5);
+  await expect(rating.getByRole('textbox')).toHaveCount(0);
+  let ratingRequests = 0;
+  await page.route('**/api/interviews/*/product-feedback', route => {
+    expect(route.request().postDataJSON()).toEqual({ satisfaction: 5 });
+    ratingRequests += 1;
+    return ratingRequests === 1
+      ? route.fulfill({ status: 503, json: { detail: 'Could not save your rating.' } })
+      : route.continue();
+  });
+  const fiveStars = rating.getByRole('button', { name: '5 stars out of 5' });
+  await fiveStars.click();
+  await expect(rating.getByRole('alert')).toHaveText('Could not save your rating.');
+  await fiveStars.press('Enter');
+  await expect(rating.getByRole('status')).toHaveText('Thanks for sharing your feedback.');
+  await expect(rating.getByRole('button')).toHaveCount(0);
+  expect(ratingRequests).toBe(2);
   await expect(page.locator('.results-hero h2')).toHaveText('Interview complete');
   await expect(page.getByRole('heading', { name: 'Keep your interview results' })).toBeVisible();
-  await page.getByLabel('Overall satisfaction').selectOption('5');
-  await page.getByLabel('Voice recognition quality').selectOption('4');
-  await page.getByLabel('Interviewer quality').selectOption('5');
-  await page.getByLabel('Suggestions for improvement').fill('Allow more time for practical examples.');
-  await page.getByRole('button', { name: 'Send feedback' }).click();
-  await expect(page.getByText('Thanks for sharing your feedback.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Create an account' }).click();
   const form = page.getByRole('dialog');
@@ -617,5 +631,6 @@ test('guest can practise, leave optional feedback, and keep history when creatin
   await page.getByRole('button', { name: 'History', exact: true }).click();
   await page.getByRole('button', { name: 'View feedback' }).click();
   await expect(page.locator('.results-hero h2')).toHaveText('Interview complete');
-  await expect(page.getByText('Thanks for sharing your feedback.')).toBeVisible();
+  await expect(rating.getByRole('status')).toHaveText('Thanks for sharing your feedback.');
+  await expect(rating.getByRole('button')).toHaveCount(0);
 });
