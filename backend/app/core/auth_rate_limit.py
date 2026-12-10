@@ -22,6 +22,25 @@ POLICIES = {
     "mfa": (600, 30, 10),
 }
 
+EMAIL_RESEND_SECONDS = 60
+
+
+def reserve_email_verification_send(db: Session, email: str, *, restart: bool = False) -> None:
+    now = utcnow()
+    expires_at = now + timedelta(seconds=EMAIL_RESEND_SECONDS)
+    key = keyed_digest("email-verification-cooldown", email)
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    table = AuthRateLimit.__table__
+    reserved = db.scalar(insert(table).values(bucket=key, attempts=1, expires_at=expires_at)
+        .on_conflict_do_update(
+            index_elements=[table.c.bucket],
+            set_={"expires_at": expires_at},
+            where=None if restart else table.c.expires_at <= now,
+        ).returning(table.c.bucket))
+    if reserved is None:
+        retry_after = max(1, ceil((as_utc(db.get(AuthRateLimit, key).expires_at) - now).total_seconds()))
+        raise HTTPException(429, "Wait before requesting another code.", headers={"Retry-After": str(retry_after)})
+
 
 def limit_auth_attempt(db: Session, request: Request, action: str, identifier: str) -> None:
     window, address_limit, identifier_limit = POLICIES[action]

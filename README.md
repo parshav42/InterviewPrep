@@ -103,6 +103,6 @@ For a manual microphone and speech-recognition check, follow [docs/MANUAL_VOICE_
 - Back up PostgreSQL before applying migrations.
 - Configure and verify private file storage before accepting real resumes.
 - Accounts use database-backed sessions and rate limits. The [authentication rollout](DEPLOYMENT.md#authentication-rollout) covers signing in after migration, staging email checks, and administrator MFA enrollment.
-- Use **Settings → Account security** to resend email verification or set up an authenticator when enabled. **Forgot password** sends a recovery link to the verified email address.
+- Signup uses a six-digit email code sent through Brevo. **Resend verification** requests a new code. **Forgot password** sends a recovery link to the verified email address. See the [Brevo and verification setup](DEPLOYMENT.md#authentication-rollout).
 
 See [backend/README.md](backend/README.md) for backend configuration and [DEPLOYMENT.md](DEPLOYMENT.md) for deployment guidance.

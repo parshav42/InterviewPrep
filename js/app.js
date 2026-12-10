@@ -1,6 +1,7 @@
-import { analyticsApi, authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-21';
+import { analyticsApi, authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-22';
+import { bindEmailCodeDigits, emailCodeMarkup } from './emailVerification.js';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-25';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-26';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -567,12 +568,13 @@ function openGuestConversion() {
     const error = form.querySelector('[role="alert"]');
     error.textContent = '';
     try {
-      const session = await authApi.convertGuest(Object.fromEntries(new FormData(form)));
+      const fields = Object.fromEntries(new FormData(form));
+      const session = await authApi.convertGuest(fields);
       dialog.close();
-      applySession(session);
       if (session.verification_required || session.email_verification_token) {
-        beginEmailVerification(session.user.email, { token: session.email_verification_token, returnView: state.view });
+        beginEmailVerification(fields.email, { token: session.email_verification_token, timing: session.verification, returnView: state.view });
       } else {
+        applySession(session);
         render();
         showToast('Account created', 'Your practice is saved in History.');
         loadUserData();
@@ -619,15 +621,24 @@ async function openAnalyticsPreferences() {
   });
 }
 
-function beginEmailVerification(email, { token, returnView, message = '' } = {}) {
+function setEmailVerificationTiming(pending, timing) {
+  if (!timing) return;
+  const now = Date.now();
+  pending.expiresAt = now + timing.expires_in * 1000;
+  pending.resendAt = now + timing.resend_in * 1000;
+}
+
+function beginEmailVerification(email, { token, timing, returnView, message = '' } = {}) {
   state.emailVerification = { email, token, returnView };
+  setEmailVerificationTiming(state.emailVerification, timing);
   state.emailActionToken = null;
   state.authMode = 'verify-code';
   state.authMessage = message;
   state.view = 'auth';
+  window.history.replaceState({}, '', '#email-verification');
   render();
   window.scrollTo(0, 0);
-  document.querySelector('#auth-email-code').focus();
+  document.querySelector('[data-email-digit]').focus();
 }
 
 function auth() {
@@ -639,10 +650,10 @@ function auth() {
     resend: ['Verify your email', 'Request a new verification code.', 'Send code'],
     forgot: ['Forgot your password?', 'Request a link to choose a new password.', 'Send reset link'],
     verify: ['Verify your email', 'Enter your account password to confirm this address.', 'Verify email'],
-    'verify-code': ['Verify your email', pending ? `Enter the six-digit code for ${escapeHtml(pending.email)}.` : '', 'Verify email'],
+    'verify-code': ['Verify your email', pending?.email ? `Enter the six-digit code for ${escapeHtml(pending.email)}. Check your spam folder if it hasn’t arrived.` : 'Enter the code from your email or request a new one.', 'Verify email'],
     reset: ['Choose a new password', 'Use at least 12 characters.', 'Reset password'],
   }[mode];
-  const collectingEmail = ['login', 'register', 'resend', 'forgot'].includes(mode);
+  const collectingEmail = ['login', 'register', 'resend', 'forgot'].includes(mode) || (mode === 'verify-code' && !pending?.email);
   const collectingPassword = ['login', 'register', 'reset', 'verify'].includes(mode) || (mode === 'verify-code' && !pending?.token);
   const newPassword = ['register', 'reset'].includes(mode);
   shell(`<main class="auth-layout">
@@ -659,7 +670,7 @@ function auth() {
         <header><h1>${form[0]}</h1>${form[1] ? `<p class="subtle">${form[1]}</p>` : ''}</header>
         ${mode === 'register' ? '<div class="field"><label for="auth-name">Full name</label><input id="auth-name" name="name" autocomplete="name" maxlength="160" required></div>' : ''}
         ${collectingEmail ? '<div class="field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" required></div>' : ''}
-        ${mode === 'verify-code' ? '<div class="field"><label for="auth-email-code">Verification code</label><input id="auth-email-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div>' : ''}
+        ${mode === 'verify-code' ? emailCodeMarkup() : ''}
         ${collectingPassword ? `<div class="field auth-password">
           <label for="auth-password">Password</label>
           <input id="auth-password" name="password" type="password" autocomplete="${newPassword ? 'new-password' : 'current-password'}" minlength="${newPassword ? 12 : 1}" maxlength="128" required>
@@ -674,7 +685,7 @@ function auth() {
           ${mode === 'login' ? '<button class="btn btn-secondary" id="try-guest" type="button">Continue as guest</button>' : ''}
         </div>
         <p class="auth-switch">
-          ${mode === 'login' ? '<button class="text-button" data-auth-mode="register" type="button">Create an account</button>' : `<button class="text-button" data-auth-mode="login" type="button">${mode === 'verify-code' && pending?.returnView === 'profile' ? 'Back to settings' : 'Back to sign in'}</button>`}
+          ${mode === 'login' ? '<button class="text-button" data-auth-mode="register" type="button">Create an account</button>' : `<button class="text-button" data-auth-mode="login" type="button">${mode === 'verify-code' && pending?.returnView ? (pending.returnView === 'profile' ? 'Back to settings' : 'Back to practice') : 'Back to sign in'}</button>`}
         </p>
       </form>
       <footer class="auth-footer">
@@ -1809,7 +1820,12 @@ async function submitAuth(event) {
   const email = values.get('email');
   const password = values.get('password');
   const code = values.get('code');
+  const buttonLabel = button.textContent;
   button.disabled = true;
+  if (mode === 'verify-code') {
+    form.dataset.submitting = 'true';
+    button.textContent = 'Verifying…';
+  }
   error.textContent = '';
   message.textContent = '';
   try {
@@ -1825,7 +1841,7 @@ async function submitAuth(event) {
       const result = await authApi.register({ email, password, full_name: values.get('name') });
       if (!form.isConnected) return;
       if (result.email_verification_token) {
-        beginEmailVerification(email, { token: result.email_verification_token });
+        beginEmailVerification(email, { token: result.email_verification_token, timing: result.verification });
         return;
       }
       state.authMessage = result.message;
@@ -1833,32 +1849,32 @@ async function submitAuth(event) {
       render();
     } else if (mode === 'resend') {
       const result = await authApi.resend(email);
-      if (form.isConnected) beginEmailVerification(email, { message: result.message });
+      if (form.isConnected) beginEmailVerification(email, { message: result.message, timing: result.verification });
     } else if (mode === 'forgot') {
       message.textContent = (await authApi.forgot(email)).message;
     } else if (mode === 'verify-code') {
       const pending = state.emailVerification;
-      await authApi.verifyCode({ email: pending.email, code, verification_token: pending.token, ...(password ? { password } : {}) });
+      const address = pending.email || email;
+      const digits = [...form.querySelectorAll('[data-email-digit]')].map(box => box.value).join('');
+      const result = await authApi.verifyCode({ email: address, code: digits, verification_token: pending.token, ...(password ? { password } : {}) });
       if (!form.isConnected) return;
-      if (pending.returnView) {
-        const session = await authApi.session().catch(() => null);
-        if (!form.isConnected) return;
-        if (session) {
-          applySession(session);
-          state.emailVerification = null;
-          state.view = pending.returnView;
-          render();
-          showToast('Email verified');
-          await loadUserData();
-          return;
-        }
-        resetUserState();
+      window.history.replaceState({}, '', window.location.pathname + window.location.search);
+      if (result.session) {
+        applySession(result.session);
+        state.emailVerification = null;
+        state.authMode = 'login';
+        state.authMessage = '';
+        state.view = pending.returnView || 'dashboard';
+        render();
+        window.scrollTo(0, 0);
+        showToast('Email verified');
+        await loadUserData();
+        return;
       }
-      state.emailVerification = null;
-      state.authMode = 'login';
+      resetUserState();
       state.authMessage = 'Email verified. You can sign in now.';
       render();
-      document.querySelector('#auth-email').value = pending.email;
+      document.querySelector('#auth-email').value = address;
       document.querySelector('#auth-password').focus();
     } else {
       const verifying = mode === 'verify';
@@ -1874,6 +1890,9 @@ async function submitAuth(event) {
       beginEmailVerification(email);
       return;
     }
+    if (form.isConnected && mode === 'verify-code' && ['expired_email_code', 'locked_email_code'].includes(authError.detail?.code)) {
+      state.emailVerification.codeClosed = true;
+    }
     error.textContent = normalizeApiError(authError);
     const passwordOption = form.querySelector('#verification-password');
     if (authError.status === 400 && passwordOption) passwordOption.hidden = false;
@@ -1885,40 +1904,79 @@ async function submitAuth(event) {
       input.focus();
     }
   } finally {
-    button.disabled = false;
+    delete form.dataset.submitting;
+    button.textContent = buttonLabel;
+    const pending = mode === 'verify-code' ? state.emailVerification : null;
+    button.disabled = Boolean(pending?.codeClosed || (pending?.expiresAt && Date.now() >= pending.expiresAt));
   }
+}
+
+function bindEmailVerification() {
+  const form = document.querySelector('#auth-form');
+  const resend = document.querySelector('#resend-email-code');
+  if (!resend) return;
+  const pending = state.emailVerification;
+  const boxes = bindEmailCodeDigits(form);
+  const status = form.querySelector('#email-code-time');
+  const submit = form.querySelector('#auth-submit');
+  const error = form.querySelector('#auth-error');
+  const message = form.querySelector('#auth-message');
+  const emailInput = form.querySelector('#auth-email');
+  let sending = false;
+
+  function updateTimer() {
+    const now = Date.now();
+    const expiry = Math.max(0, Math.ceil(((pending.expiresAt || now) - now) / 1000));
+    const cooldown = Math.max(0, Math.ceil(((pending.resendAt || now) - now) / 1000));
+    status.textContent = pending.expiresAt && !pending.codeClosed
+      ? (expiry ? `Code expires in ${formatTime(expiry)}.` : 'This code has expired.') : '';
+    submit.disabled = Boolean(form.dataset.submitting || pending.codeClosed || (pending.expiresAt && !expiry));
+    resend.disabled = sending || Boolean(form.dataset.submitting) || cooldown > 0;
+    resend.textContent = sending ? 'Sending…' : cooldown > 0 ? `Resend in ${formatTime(cooldown)}` : 'Resend code';
+  }
+
+  const timer = setInterval(() => {
+    if (form.isConnected) updateTimer();
+    else clearInterval(timer);
+  }, 1000);
+  updateTimer();
+
+  form.querySelector('#verification-password')?.addEventListener('click', () => {
+    const values = boxes.map(box => box.value);
+    pending.token = null;
+    render();
+    document.querySelectorAll('[data-email-digit]').forEach((box, index) => { box.value = values[index]; });
+    document.querySelector('#auth-password').focus();
+  });
+  resend.addEventListener('click', async () => {
+    if (emailInput && !emailInput.reportValidity()) return;
+    sending = true;
+    updateTimer();
+    error.textContent = '';
+    message.textContent = '';
+    try {
+      const result = await authApi.resend(pending.email || emailInput.value);
+      if (!form.isConnected) return;
+      pending.codeClosed = false;
+      setEmailVerificationTiming(pending, result.verification);
+      message.textContent = result.message;
+      boxes.forEach(box => { box.value = ''; });
+      boxes[0].focus();
+    } catch (failure) {
+      if (failure.status === 429 && Number(failure.retryAfter) > 0) {
+        pending.resendAt = Date.now() + Number(failure.retryAfter) * 1000;
+      }
+      error.textContent = normalizeApiError(failure);
+    } finally {
+      sending = false;
+      if (form.isConnected) updateTimer();
+    }
+  });
 }
 
 function bindEvents() {
   document.querySelector('#try-guest')?.addEventListener('click', event => startGuest(event.currentTarget));
-  document.querySelector('#verification-password')?.addEventListener('click', () => {
-    const code = document.querySelector('#auth-email-code').value;
-    state.emailVerification.token = null;
-    render();
-    document.querySelector('#auth-email-code').value = code;
-    document.querySelector('#auth-password').focus();
-  });
-  document.querySelector('#resend-email-code')?.addEventListener('click', async event => {
-    const button = event.currentTarget;
-    const form = document.querySelector('#auth-form');
-    const error = form.querySelector('#auth-error');
-    const message = form.querySelector('#auth-message');
-    button.disabled = true;
-    error.textContent = '';
-    message.textContent = '';
-    try {
-      const result = await authApi.resend(state.emailVerification.email);
-      if (!form.isConnected) return;
-      message.textContent = result.message;
-      const code = form.querySelector('#auth-email-code');
-      code.value = '';
-      code.focus();
-    } catch (failure) {
-      error.textContent = normalizeApiError(failure);
-    } finally {
-      button.disabled = false;
-    }
-  });
+  bindEmailVerification();
   document.querySelectorAll('[data-convert-guest]').forEach(button => button.addEventListener('click', openGuestConversion));
   document.querySelectorAll('[data-analytics-preferences]').forEach(button => button.addEventListener('click', openAnalyticsPreferences));
   document.querySelector('#resume-review')?.addEventListener('click', event => {
@@ -1942,7 +2000,7 @@ function bindEvents() {
     try {
       const result = await authApi.resend(email);
       if (state.view === 'profile' && token === getSessionMarker()) {
-        beginEmailVerification(email, { message: result.message, returnView: 'profile' });
+        beginEmailVerification(email, { message: result.message, timing: result.verification, returnView: 'profile' });
       }
     } catch (error) {
       showToast('Could not request verification', normalizeApiError(error));
@@ -2017,9 +2075,9 @@ function bindEvents() {
   document.querySelectorAll('[data-auth-mode]').forEach(button => button.addEventListener('click', () => {
     if (state.authMode === 'verify-code') {
       const returnView = state.emailVerification?.returnView;
-      if (returnView === 'profile') state.view = returnView;
-      else if (returnView) resetUserState();
+      if (returnView && state.user) state.view = returnView;
       state.emailVerification = null;
+      window.history.replaceState({}, '', window.location.pathname + window.location.search);
     }
     state.authMode = button.dataset.authMode;
     state.authMessage = '';
@@ -2265,6 +2323,14 @@ const tabTitleAnimation = useTabTitleAnimation({
 window.addEventListener('beforeunload', tabTitleAnimation.cleanup);
 
 function readEmailActionLink() {
+  if (window.location.hash === '#email-verification') {
+    state.emailActionToken = null;
+    state.emailVerification ||= {};
+    state.authMode = 'verify-code';
+    state.authMessage = '';
+    state.view = 'auth';
+    return true;
+  }
   const params = new URLSearchParams(window.location.hash.slice(1));
   const mode = params.has('verify-email') ? 'verify' : params.has('reset-password') ? 'reset' : null;
   if (!mode) return false;

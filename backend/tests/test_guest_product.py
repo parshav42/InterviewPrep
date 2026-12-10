@@ -6,7 +6,7 @@ from app.core.sessions import session_cookie_name
 from app.db.database import SessionLocal
 from app.db.models.domain import AIUsage, AnalyticsEvent, Interview, ProductFeedback
 from app.db.models.user import User, UserRole
-from app.services import auth_email
+from app.services import auth_email, email_verification
 from tests.session_helpers import PASSWORD, auth_headers, login_account, register_account
 from tests.test_resumes import pdf_bytes
 
@@ -175,30 +175,34 @@ def test_guest_conversion_preserves_ownership_while_verification_is_pending(clie
     headers = guest_headers(client.post("/api/auth/guest"))
     interview_id, resume_id = make_draft(client, headers)
     assert register_account(client, "already-registered@example.com").status_code == 201
+    monkeypatch.setattr(get_settings(), "auth_email_provider", "brevo")
+    monkeypatch.setattr(email_verification, "randbelow", lambda _: 42)
+    delivered = []
+    monkeypatch.setattr(auth_email, "send_auth_email", lambda email, subject, text, html: delivered.append((email, text)))
     duplicate = client.post("/api/auth/guest/convert", headers=headers, json={
         "email": "already-registered@example.com", "password": PASSWORD, "full_name": "Candidate",
     })
-    assert duplicate.status_code == 409
+    assert duplicate.status_code == 200 and duplicate.json()["verification_required"] and not delivered
     assert client.get(f"/api/interviews/{interview_id}").status_code == 200
-    monkeypatch.setattr(get_settings(), "auth_require_verified_email", True)
-    monkeypatch.setattr(get_settings(), "auth_email_provider", "resend")
-    monkeypatch.setattr(auth_email, "randbelow", lambda _: 42)
-    delivered = []
-    monkeypatch.setattr(auth_email, "send_auth_email", lambda email, subject, text: delivered.append((email, text)))
     email = "needs-verification@example.com"
     result = client.post("/api/auth/guest/convert", headers=headers, json={
         "email": email, "password": PASSWORD, "full_name": "Candidate",
     })
     assert result.status_code == 200 and result.json()["verification_required"]
-    assert client.get(f"/api/resumes/{resume_id}").status_code == 403
+    assert {k: v for k, v in result.json().items() if k != "email_verification_token"} == {
+        k: v for k, v in duplicate.json().items() if k != "email_verification_token"
+    }
+    assert "Set-Cookie" not in result.headers
+    assert client.get(f"/api/resumes/{resume_id}").status_code == 200
     with SessionLocal() as db:
         user = db.get(User, UUID(result.json()["user"]["id"]))
-        assert not user.is_guest and not user.email_verified
+        assert user.is_guest and not user.email_verified
     assert len(delivered) == 1 and delivered[0][0] == email and "000042" in delivered[0][1]
     assert client.post("/api/auth/verify-email-code", json={
         "email": email, "code": "000042", "verification_token": result.json()["email_verification_token"],
     }).status_code == 200
     assert client.get("/api/auth/session").json()["user"]["email_verified"]
+    assert not client.get("/api/auth/session").json()["user"]["is_guest"]
     assert client.get(f"/api/interviews/{interview_id}").status_code == 200
     assert client.get(f"/api/resumes/{resume_id}").status_code == 200
 

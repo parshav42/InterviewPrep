@@ -70,11 +70,32 @@ class TargetRoleUpdate(BaseModel):
     target_role: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 
 
+class EmailVerificationTiming(BaseModel):
+    expires_in: int
+    resend_in: int
+
+
 class AuthResponse(BaseModel):
     csrf_token: str
     user: UserResponse
     mfa_available: bool
     admin_mfa_required: bool
     verification_required: bool = False
-    email_verification_token: str | None = None
     guest_max_interview_minutes: int | None = None
+
+
+class RegistrationResponse(BaseModel):
+    message: str
+    email_verification_token: str | None = None
+    verification: EmailVerificationTiming | None = None
+
+
+class GuestConversionResponse(AuthResponse):
+    csrf_token: str | None = None
+    email_verification_token: str | None = None
+    verification: EmailVerificationTiming | None = None
+
+
+class EmailVerifiedResponse(BaseModel):
+    status: str = "verified"
+    session: AuthResponse | None = None

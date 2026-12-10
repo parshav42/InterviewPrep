@@ -48,8 +48,10 @@ def validate_origin(request: Request) -> None:
 
 def needs_email_verification(user: User) -> bool:
     settings = get_settings()
-    return not user.is_guest and settings.auth_require_verified_email and not user.email_verified and (
-        settings.auth_require_existing_email_verification or not user.legacy_email_access
+    return not user.is_guest and not user.email_verified and (
+        settings.enforce_email_otp or (settings.auth_require_verified_email and (
+            settings.auth_require_existing_email_verification or not user.legacy_email_access
+        ))
     )
 
 

@@ -1,4 +1,5 @@
 from enum import StrEnum
+from email.utils import parseaddr
 from pathlib import Path
 from functools import lru_cache
 import os
@@ -6,6 +7,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
+from email_validator import EmailNotValidError, validate_email
 from pydantic import BeforeValidator, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -57,9 +59,10 @@ class Settings(BaseSettings):
     auth_session_ttl_minutes: int = Field(default=60, ge=1, le=1440)
     auth_cookie_secure: bool | None = None
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
-    auth_email_provider: Literal["disabled", "resend"] = "disabled"
+    auth_email_provider: Literal["disabled", "brevo", "resend"] = "disabled"
     auth_email_from: str = ""
     auth_public_url: str = ""
+    brevo_api_key: SecretStr | None = None
     resend_api_key: SecretStr | None = None
     auth_email_delivery_tested: bool = False
     auth_require_verified_email: bool = False
@@ -151,6 +154,14 @@ class Settings(BaseSettings):
     def secure_auth_cookies(self) -> bool:
         return self.app_env == "production" if self.auth_cookie_secure is None else self.auth_cookie_secure
 
+    @property
+    def email_otp_enabled(self) -> bool:
+        return self.auth_email_provider == "brevo"
+
+    @property
+    def enforce_email_otp(self) -> bool:
+        return self.app_env == "production" or self.email_otp_enabled
+
     @model_validator(mode="after")
     @classmethod
     def require_production_secret(cls, settings: "Settings") -> "Settings":
@@ -164,17 +175,23 @@ class Settings(BaseSettings):
             not settings.secure_auth_cookies or not settings.cors_origins or "*" in settings.cors_origins
         ):
             raise ValueError("Cross-site cookies require Secure cookies and explicit CORS origins")
-        if settings.auth_email_provider == "resend":
+        if settings.auth_email_provider != "disabled":
             public_url = urlsplit(settings.auth_public_url)
             allowed_schemes = {"https"} if settings.app_env == "production" else {"http", "https"}
+            key = settings.brevo_api_key if settings.email_otp_enabled else settings.resend_api_key
             if (
-                not settings.resend_api_key or not settings.auth_email_from.strip() or not public_url.hostname
+                not key or not key.get_secret_value().strip() or not settings.auth_email_from.strip() or not public_url.hostname
                 or public_url.scheme not in allowed_schemes or public_url.username or public_url.password
                 or public_url.query or public_url.fragment
             ):
-                raise ValueError("Configure RESEND_API_KEY, AUTH_EMAIL_FROM, and a trusted AUTH_PUBLIC_URL")
+                raise ValueError("Configure the email provider API key, AUTH_EMAIL_FROM, and a trusted AUTH_PUBLIC_URL")
+            if settings.email_otp_enabled:
+                try:
+                    validate_email(parseaddr(settings.auth_email_from)[1], check_deliverability=False)
+                except EmailNotValidError as error:
+                    raise ValueError("AUTH_EMAIL_FROM must contain a valid Brevo sender address") from error
         if settings.auth_require_verified_email and (
-            settings.auth_email_provider == "disabled" or not settings.auth_email_delivery_tested
+            not settings.email_otp_enabled or not settings.auth_email_delivery_tested
         ):
             raise ValueError("Verify email delivery before requiring verified addresses")
         if settings.auth_require_existing_email_verification and not settings.auth_require_verified_email:

@@ -14,26 +14,27 @@ from sqlalchemy import select, update
 
 from app.core.auth_rate_limit import POLICIES
 from app.core.config import Settings, get_settings
-from app.core.security import token_digest, utcnow
+from app.core.security import keyed_digest, token_digest, utcnow
 from app.db.database import SessionLocal
-from app.db.models.user import AuthActionToken, AuthRateLimit, User, UserRole, UserSession
+from app.db.models.user import AuthActionToken, AuthRateLimit, EmailVerificationChallenge, User, UserRole, UserSession
 from app.main import app
-from app.services import auth_email, auth_mfa
+from app.services import auth_email, auth_mfa, email_verification
 from tests.session_helpers import PASSWORD, auth_headers, login_account, register_account, session_headers
 
 
 @pytest.fixture
 def mailbox(monkeypatch):
     settings = get_settings()
-    monkeypatch.setattr(settings, "auth_email_provider", "resend")
+    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
     monkeypatch.setattr(settings, "auth_public_url", "https://interview.example.com")
     mail = []
 
-    def send(email, subject, text):
+    def send(email, subject, text, html=None):
         if subject == "Your InterviewAI verification code":
-            assert "10 minutes" in text and "https://" not in text
+            assert "5 minutes" in text and "https://" not in text
             code = re.search(r"Your verification code is ([0-9]{6})\.", text)
             assert code is not None
+            assert "InterviewAI" in html and code[1] in html
             mail.append({"code": code[1]})
             return
         link = urlsplit(next(line for line in text.splitlines() if line.startswith("https://")))
@@ -42,6 +43,12 @@ def mailbox(monkeypatch):
 
     monkeypatch.setattr(auth_email, "send_auth_email", send)
     return mail
+
+
+def elapse_resend_cooldown(email):
+    with SessionLocal() as db:
+        db.get(AuthRateLimit, keyed_digest("email-verification-cooldown", email)).expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
 
 
 def test_production_configuration():
@@ -88,10 +95,13 @@ def test_register_login_and_no_enumeration(client):
 
 
 def test_secure_cookie_logout_and_csrf(client, monkeypatch):
-    monkeypatch.setattr(get_settings(), "app_env", "production")
-    monkeypatch.setattr(get_settings(), "auth_cookie_secure", None)
     email = "secure@example.com"
     register_account(client, email)
+    with SessionLocal() as db:
+        db.scalar(select(User).where(User.email == email)).email_verified = True
+        db.commit()
+    monkeypatch.setattr(get_settings(), "app_env", "production")
+    monkeypatch.setattr(get_settings(), "auth_cookie_secure", None)
     with TestClient(app, base_url="https://testserver") as secure:
         login = login_account(secure, email)
         cookie = login.headers["set-cookie"]
@@ -120,24 +130,32 @@ def test_expired_sessions_and_old_bearer_tokens(client):
 
 
 def test_verification_code_expiry_rotation_and_reuse(client, mailbox, monkeypatch):
-    monkeypatch.setattr(get_settings(), "auth_require_verified_email", True)
     issued_codes = iter([42, 12345, 12345, 654321])
-    monkeypatch.setattr(auth_email, "randbelow", lambda _: next(issued_codes))
+    monkeypatch.setattr(email_verification, "randbelow", lambda _: next(issued_codes))
     email = "verify@example.com"
     registered = register_account(client, email)
     proof = registered.json()["email_verification_token"]
+    assert registered.json()["verification"] == {"expires_in": 300, "resend_in": 60}
     assert mailbox[-1]["code"] == "000042" and "000042" not in registered.text
+    assert "set-cookie" not in registered.headers
+    assert client.get("/api/user/profile").status_code == 401
     assert login_account(client, email).status_code == 403
+    early = client.post("/api/auth/resend-verification", json={"email": email})
+    assert early.status_code == 429 and 1 <= int(early.headers["Retry-After"]) <= 60
     with SessionLocal() as db:
-        db.execute(update(AuthActionToken).where(AuthActionToken.purpose == auth_email.VERIFY_CODE)
-                   .values(expires_at=utcnow() - timedelta(seconds=1)))
+        challenge = db.scalar(select(EmailVerificationChallenge))
+        assert challenge.code_digest == email_verification.code_digest(challenge.user_id, challenge.nonce, "000042")
+        challenge.expires_at = utcnow() - timedelta(seconds=1)
         db.commit()
     verify = "/api/auth/verify-email-code"
-    assert client.post(verify, json={"email": email, "code": "000042", "verification_token": proof}).status_code == 400
+    expired = client.post(verify, json={"email": email, "code": "000042", "verification_token": proof})
+    assert expired.status_code == 400 and expired.json()["detail"]["code"] == "expired_email_code"
+    elapse_resend_cooldown(email)
     resend = client.post("/api/auth/resend-verification", json={"email": email})
     unknown = client.post("/api/auth/resend-verification", json={"email": "unknown@example.com"})
     assert resend.status_code == unknown.status_code == 202 and resend.json() == unknown.json()
     assert len(mailbox) == 2 and mailbox[-1]["code"] == "012345"
+    elapse_resend_cooldown(email)
     assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 202
     assert len(mailbox) == 3 and mailbox[-1]["code"] == "654321"
     assert client.post(verify, json={"email": email, "code": "012345", "verification_token": proof}).status_code == 400
@@ -149,9 +167,48 @@ def test_verification_code_expiry_rotation_and_reuse(client, mailbox, monkeypatc
     assert client.post(verify, json=payload).status_code == 400
     assert client.post(verify, json={**payload, "verification_token": duplicate.json()["email_verification_token"]}).status_code == 400
     assert client.post(verify, json={**payload, "password": "wrong"}).status_code == 400
-    assert client.post(verify, json={**payload, "verification_token": proof}).json() == {"status": "verified"}
+    verified = client.post(verify, json={**payload, "verification_token": proof})
+    assert verified.status_code == 200 and verified.json()["session"]["user"]["email_verified"]
+    assert "HttpOnly" in verified.headers["Set-Cookie"]
     assert client.post(verify, json={**payload, "verification_token": proof}).status_code == 400
-    assert login_account(client, email).json()["user"]["email_verified"]
+    assert client.get("/api/user/profile").json()["email"] == email
+
+
+def test_five_incorrect_codes_lock_challenge_until_resend(client, mailbox):
+    email = "locked@example.com"
+    proof = register_account(client, email).json()["email_verification_token"]
+    code = mailbox[-1]["code"]
+    wrong = "000000" if code != "000000" else "000001"
+    path = "/api/auth/verify-email-code"
+    payload = {"email": email, "verification_token": proof}
+    for _ in range(5):
+        assert client.post(path, json={**payload, "code": wrong}).json()["detail"]["code"] == "invalid_email_code"
+    assert client.post(path, json={**payload, "code": code}).json()["detail"]["code"] == "locked_email_code"
+    elapse_resend_cooldown(email)
+    assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 202
+    assert client.post(path, json={**payload, "code": mailbox[-1]["code"]}).status_code == 200
+
+
+def test_concurrent_verification_issues_only_one_secure_session(client, mailbox, monkeypatch):
+    monkeypatch.setattr(get_settings(), "app_env", "production")
+    monkeypatch.setattr(get_settings(), "auth_cookie_secure", None)
+    email = "atomic@example.com"
+    proof = register_account(client, email).json()["email_verification_token"]
+    payload = {"email": email, "verification_token": proof, "code": mailbox[-1]["code"]}
+
+    def verify(_):
+        with TestClient(app, base_url="https://testserver") as browser:
+            result = browser.post("/api/auth/verify-email-code", json=payload)
+            if result.status_code == 200:
+                cookie = result.headers["Set-Cookie"]
+                assert cookie.startswith("__Host-interviewai_session=") and "Secure" in cookie and "HttpOnly" in cookie
+                assert browser.get("/api/user/profile").status_code == 200
+            return result.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert sorted(workers.map(verify, range(2))) == [200, 400]
+    with SessionLocal() as db:
+        assert len(db.scalars(select(UserSession)).all()) == 1
 
 
 def test_previously_emailed_verification_link_still_works(client):
@@ -166,43 +223,87 @@ def test_previously_emailed_verification_link_still_works(client):
     assert client.post("/api/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
 
 
-def test_resend_adapter_sends_auth_email(monkeypatch, caplog):
+def test_brevo_adapter_sends_branded_email(monkeypatch, caplog):
     settings = get_settings()
-    monkeypatch.setattr(settings, "resend_api_key", SecretStr("mock-resend-key"))
+    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
+    monkeypatch.setattr(settings, "brevo_api_key", SecretStr("mock-brevo-key"))
     monkeypatch.setattr(settings, "auth_email_from", "InterviewAI <accounts@example.com>")
     original_client = httpx.Client
 
     def provider(request):
-        assert str(request.url) == "https://api.resend.com/emails"
-        assert request.headers["authorization"] == "Bearer mock-resend-key"
-        assert json.loads(request.content) == {
-            "from": "InterviewAI <accounts@example.com>",
-            "to": ["recipient@example.com"],
-            "subject": "Account email",
-            "text": "Mock one-time link",
-        }
-        return httpx.Response(200, json={"id": "mock-message"})
+        assert request.method == "POST" and str(request.url) == "https://api.brevo.com/v3/smtp/email"
+        assert request.headers["api-key"] == "mock-brevo-key"
+        payload = json.loads(request.content)
+        assert payload["sender"] == {"name": "InterviewAI", "email": "accounts@example.com"}
+        assert payload["to"] == [{"email": "recipient@example.com"}]
+        assert payload["subject"] == "Your InterviewAI verification code"
+        assert "000042" in payload["textContent"] and "000042" in payload["htmlContent"]
+        return httpx.Response(201, json={"messageId": "mock-message"})
 
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(provider), **kwargs))
-    auth_email.send_auth_email("recipient@example.com", "Account email", "Mock one-time link")
-    assert "mock-resend-key" not in caplog.text and "Mock one-time link" not in caplog.text
+    auth_email.deliver_verification_code("recipient@example.com", "000042")
+    assert "mock-brevo-key" not in caplog.text and "000042" not in caplog.text
 
 
-def test_email_enforcement_rollout_preserves_existing_access(client, mailbox, monkeypatch):
+@pytest.mark.parametrize("service_failure", ["http", "network"])
+def test_delivery_failure_is_private_and_resend_recovers(client, monkeypatch, caplog, service_failure):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
+    monkeypatch.setattr(settings, "brevo_api_key", SecretStr("private-brevo-key"))
+    monkeypatch.setattr(settings, "auth_email_from", "accounts@example.com")
+    original_client = httpx.Client
+    email = "delivery@example.com"
+    sent = []
+
+    def provider(request):
+        if not sent:
+            sent.append(None)
+            if service_failure == "network":
+                raise httpx.ConnectError("private provider diagnostics", request=request)
+            return httpx.Response(503, text="private provider diagnostics")
+        sent.append(json.loads(request.content)["textContent"])
+        return httpx.Response(201, json={"messageId": "accepted"})
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(provider), **kwargs))
+    registration = register_account(client, email)
+    assert registration.status_code == 201 and "Set-Cookie" not in registration.headers
+    assert "Auth email delivery failed" in caplog.text
+    assert "private-brevo-key" not in caplog.text and "private provider diagnostics" not in caplog.text
+    elapse_resend_cooldown(email)
+    assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 202
+    code = re.search(r"Your verification code is ([0-9]{6})\.", sent[-1])[1]
+    assert client.post("/api/auth/verify-email-code", json={
+        "email": email, "code": code, "verification_token": registration.json()["email_verification_token"],
+    }).status_code == 200
+
+
+def test_unconfigured_production_cannot_create_unverified_accounts(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "app_env", "production")
+    assert register_account(client, "nobypass@example.com").status_code == 503
+    assert client.post("/api/auth/resend-verification", json={"email": "nobypass@example.com"}).status_code == 503
+    with SessionLocal() as db:
+        assert not db.scalar(select(User).where(User.email == "nobypass@example.com"))
+
+
+def test_brevo_enforces_verification_for_existing_unverified_sessions(client, mailbox, monkeypatch):
     email = "legacy@example.com"
+    monkeypatch.setattr(get_settings(), "auth_email_provider", "disabled")
     register_account(client, email)
+    assert login_account(client, email).status_code == 200
     with SessionLocal() as db:
         db.scalar(select(User).where(User.email == email)).legacy_email_access = True
         db.commit()
     settings = get_settings()
-    monkeypatch.setattr(settings, "auth_email_delivery_tested", True)
-    monkeypatch.setattr(settings, "auth_require_verified_email", True)
-    register_account(client, "new@example.com")
-    assert login_account(client, "new@example.com").status_code == 403
-    assert login_account(client, email).status_code == 200
-    monkeypatch.setattr(settings, "auth_require_existing_email_verification", True)
+    monkeypatch.setattr(settings, "auth_email_provider", "brevo")
     assert login_account(client, email).status_code == 403
     assert client.get("/api/user/profile").status_code == 403
+    assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 202
+    with TestClient(app) as verified_browser:
+        assert verified_browser.post("/api/auth/verify-email-code", json={
+            "email": email, "code": mailbox[-1]["code"], "password": PASSWORD,
+        }).status_code == 200
+        assert verified_browser.get("/api/user/profile").status_code == 200
+    assert client.get("/api/user/profile").status_code == 401
 
 
 @pytest.mark.parametrize(("action", "route", "payload"), [

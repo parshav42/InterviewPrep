@@ -301,6 +301,11 @@ textarea { resize: vertical; }
 }
 .auth-footer .text-button { min-height: 44px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .auth-footer .text-button:hover { color: var(--primary); }
+.email-digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(5px, 1.5vw, 9px); }
+.email-digits input { text-align: center; padding-inline: 0; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.email-code-time { margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.email-code-time:empty { display: none; }
+.auth-footer .text-button:disabled { color: var(--muted); text-decoration: none; }
 
 .profile-card { max-width: 790px; }
 .profile-head, .profile-row { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; }

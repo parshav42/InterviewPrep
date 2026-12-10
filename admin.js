@@ -1,4 +1,4 @@
-import { api, apiResponse, authApi, getSessionMarker, normalizeApiError } from './js/api.js?v=workspace-21';
+import { api, apiResponse, authApi, getSessionMarker, normalizeApiError } from './js/api.js?v=workspace-22';
 
 const REFRESH_INTERVAL_MS = 15000;
 let refreshTimer;
@@ -22,6 +22,7 @@ function showAuth(message = '') {
   document.querySelector('#auth-panel').hidden = false;
   document.querySelector('#dashboard-panel').hidden = true;
   document.querySelector('#auth-error').textContent = message;
+  document.querySelector('#admin-verification-link').hidden = message !== 'Verify your email to continue';
   const detail = document.querySelector('#user-detail-panel');
   if (detail) {
     detail.hidden = true;
@@ -313,6 +314,8 @@ document.querySelector('#admin-login-form').addEventListener('submit', async eve
   const button = document.querySelector('#admin-login');
   const error = document.querySelector('#auth-error');
   const code = document.querySelector('#admin-code');
+  const verificationLink = document.querySelector('#admin-verification-link');
+  verificationLink.hidden = true;
   error.textContent = '';
   button.disabled = true;
   try {
@@ -328,6 +331,7 @@ document.querySelector('#admin-login-form').addEventListener('submit', async eve
     await openAdminSession(session);
   } catch (loginError) {
     error.textContent = normalizeApiError(loginError);
+    verificationLink.hidden = loginError.detail !== 'Verify your email to continue';
     if (loginError.detail === 'Enter your authenticator code') {
       document.querySelector('#admin-mfa-field').hidden = false;
       code.required = true;

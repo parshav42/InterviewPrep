@@ -88,7 +88,7 @@ The frontend uses the same origin as the API when served by FastAPI. Local stati
 
 - Passwords use Argon2. PostgreSQL stores digests of opaque session and email-action tokens. The session cookie expires after 60 minutes by default and logout revokes it in the database.
 - Login, registration, verification, reset, and MFA throttles use shared database counters. A blocked request returns HTTP 429 with `Retry-After`.
-- Email verification uses single-use, six-digit codes that expire after 10 minutes. Resending replaces the previous code. Password reset links expire after 30 minutes. Password reset requires a previously verified address, ends all existing sessions, and preserves enrolled MFA.
+- Brevo sends single-use, six-digit email codes. The database stores keyed HMAC-SHA256 digests. Codes expire after five minutes, allow five attempts, and are replaced when resending after the 60-second cooldown. Production blocks unverified registered accounts from authenticated resources. Successful verification creates a cookie session for accounts that can sign in without an authenticator. Password reset links expire after 30 minutes and preserve enrolled MFA.
 - User-facing queries always scope by the authenticated user ID.
 - Admin routes require the `ADMIN` role, can also require a session authenticated with TOTP, and record protected user-detail views in `admin_audit_logs`.
 - Resume files use generated private keys and are never served as public URLs.

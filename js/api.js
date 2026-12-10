@@ -35,13 +35,14 @@ function validationMessage(item) {
   if (typeof item === 'string') return item;
   if (item && typeof item === 'object') {
     const location = Array.isArray(item.loc) ? item.loc.filter(Boolean).join('.') : '';
-    return location ? `${location}: ${item.msg || 'Invalid value'}` : (item.msg || item.detail || JSON.stringify(item));
+    return location ? `${location}: ${item.msg || 'Invalid value'}` : (item.msg || item.message || item.detail || JSON.stringify(item));
   }
   return String(item);
 }
 
 export function normalizeApiError(error, fallback = 'Something went wrong. Please try again.') {
   if (error instanceof TypeError) return 'Unable to reach the server. Check your connection and try again.';
+  if (error?.name === 'TimeoutError') return 'The request took too long. Please try again.';
   if (typeof error === 'string') return error;
   if (error?.detail) return Array.isArray(error.detail) ? error.detail.map(validationMessage).join('; ') : validationMessage(error.detail);
   if (Array.isArray(error)) return error.map(validationMessage).join('; ');
@@ -106,20 +107,27 @@ export const voiceApi = {
   },
 };
 
-function authPost(action, payload) {
-  return api(`/api/auth/${action}`, { method: 'POST', body: payload ? JSON.stringify(payload) : undefined });
+function authPost(action, payload, signal) {
+  return api(`/api/auth/${action}`, { method: 'POST', body: payload ? JSON.stringify(payload) : undefined, signal });
 }
 
 export const authApi = {
   register: payload => authPost('register', payload),
   guest: async () => saveSession(await authPost('guest')),
-  convertGuest: async payload => saveSession(await authPost('guest/convert', payload)),
+  convertGuest: async payload => {
+    const result = await authPost('guest/convert', payload);
+    return result.csrf_token ? saveSession(result) : result;
+  },
   login: async payload => saveSession(await authPost('login', payload)),
   session: async () => saveSession(await api('/api/auth/session')),
   logout: async () => { await authPost('logout'); clearSession(); },
-  resend: email => authPost('resend-verification', { email }),
+  resend: email => authPost('resend-verification', { email }, AbortSignal.timeout(15000)),
   verify: (token, password) => authPost('verify-email', { token, password }),
-  verifyCode: payload => authPost('verify-email-code', payload),
+  verifyCode: async payload => {
+    const result = await authPost('verify-email-code', payload, AbortSignal.timeout(15000));
+    if (result.session) saveSession(result.session);
+    return result;
+  },
   forgot: email => authPost('forgot-password', { email }),
   reset: async payload => { await authPost('reset-password', payload); clearSession(); },
   setupMfa: password => authPost('mfa/setup', { password }),
