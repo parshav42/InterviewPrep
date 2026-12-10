@@ -14,7 +14,9 @@ COPY css css
 COPY native_info native_info
 COPY backend/scripts scripts
 ENV VOSK_MODEL_DIR=/opt/voice/vosk-model-small-en-us-0.15
-RUN python scripts/install_voice_model.py /opt/voice
+ENV VOSK_HINDI_MODEL_DIR=/opt/voice/vosk-model-small-hi-0.22
+RUN python scripts/install_voice_model.py /opt/voice \
+    && python scripts/install_voice_model.py /opt/voice --language hi
 COPY backend/start.sh .
 COPY js js
 CMD ["sh", "start.sh"]

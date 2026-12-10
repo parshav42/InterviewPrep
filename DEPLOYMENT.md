@@ -68,7 +68,7 @@ Never commit real values.
 
 ### Voice path
 
-By default the interview prefers browser speech services. The backend Docker image includes eSpeak NG for question playback and FFmpeg plus an English Vosk model for recorded answers. The model is downloaded and checksum-verified during the build.
+Interview setup offers English and Hindi. The app shows live transcripts from browser speech recognition or a Vosk stream while the candidate speaks. The backend Docker image includes eSpeak NG, FFmpeg, and checksum-verified Vosk models for both languages.
 
 Set `ELEVENLABS_API_KEY` and the voice IDs in the Render or Railway backend service environment, then redeploy. For local development, set them in `backend/.env`. Each new interview uses the voice for its interview type and keeps it when resumed. The setup screen shows the voice assigned to the selected type. If its voice ID or the API key is missing, the interview uses the default voice. [Render environment variables](https://render.com/docs/configure-environment-variables) · [ElevenLabs voices](https://elevenlabs.io/app/voice-library)
 
@@ -82,7 +82,7 @@ Set `ELEVENLABS_API_KEY` and the voice IDs in the Render or Railway backend serv
 
 The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. The backend sends spoken interview text to ElevenLabs and uses eSpeak NG if the request fails. Candidate microphone audio follows the existing transcription path. [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
 
-For faster transcription on CPU-limited deployments, set `GROQ_TRANSCRIPTION_ENABLED=true` on the backend that already has `GROQ_API_KEY`. This sends recorded candidate answers to Groq for transcription when browser speech recognition is unavailable. The app uses Vosk if Groq fails. The setting defaults to `false`. Open `/health/voice` to check which provider the deployment has selected for recorded answers. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
+If the live stream cannot return a transcript, the app can recover the answer from the recording. Set `GROQ_TRANSCRIPTION_ENABLED=true` and `GROQ_API_KEY` to use multilingual Groq transcription for that recovery path, with Vosk as the local fallback. Open `/health/voice` to check which provider the deployment has selected for recordings. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
 
 If Vercel hosts the frontend separately, deploy the updated frontend as well.
 

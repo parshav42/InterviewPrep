@@ -17,7 +17,7 @@ OpenAPI is available at `http://127.0.0.1:8002/docs`. Run tests with `.venv/bin/
 
 For scanned resumes, install the English Tesseract data (`tesseract-ocr-eng` on Debian/Ubuntu). Set `TESSDATA_PREFIX` in `backend/.env` to the folder containing `eng.traineddata` if the backend cannot find it. The backend also checks `~/.local/share/InterviewPrep/tessdata` or the equivalent under `XDG_DATA_HOME`. The Docker image includes English OCR data.
 
-For server voice fallback outside Docker, install `ffmpeg` and `espeak-ng`, then run `python backend/scripts/install_voice_model.py` from the repository root using the backend virtual environment. The installer caches the English Vosk model in the user data directory. Set `VOSK_MODEL_DIR` to the model directory if you install it elsewhere. The Docker build installs these dependencies automatically.
+For server voice fallback outside Docker, install `ffmpeg` and `espeak-ng`. From the repository root, run `python backend/scripts/install_voice_model.py` for English and `python backend/scripts/install_voice_model.py --language hi` for Hindi using the backend virtual environment. The installer caches the models in the user data directory. For custom locations, set `VOSK_MODEL_DIR` and `VOSK_HINDI_MODEL_DIR` to the respective model directories. The Docker build installs both models automatically.
 
 Serve the frontend locally from the repository root with `python3 -m http.server 5500`; it uses `http://127.0.0.1:8002/api` by default.
 

@@ -1,6 +1,6 @@
-import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-15';
+import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-16';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-19';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-20';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -10,6 +10,7 @@ const TRANSCRIPTION_TIMEOUT_MS = 15000;
 const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const MIN_ANSWER_LENGTH = 10;
 const INTERVIEWER_NAME = 'Satish Khoche';
+const INTERVIEW_LANGUAGES = { en: 'English', hi: 'Hindi (हिन्दी)' };
 const resumeReviewPolls = new Set();
 let interviewerVoicesRequest;
 
@@ -454,7 +455,7 @@ const interviewTypes = [
 function setup() {
   const selection = (field, values) => values.map(value => `<button type="button" class="option" data-option="${field}" data-value="${value}" aria-pressed="${state[field] === value}">${value}</button>`).join('');
   const role = state.user?.target_role;
-  shell(practiceFrame(2, 'Set up your interview', 'Choose the format, difficulty, and duration.', `
+  shell(practiceFrame(2, 'Set up your interview', 'Choose the format, language, difficulty, and duration.', `
     <form id="interview-setup">
       <h2>Target role</h2>
       <div class="saved-role">
@@ -473,6 +474,11 @@ function setup() {
             ${icon(glyph)}<span><strong>${label}</strong><small>${detail}</small></span>
           </button>`).join('')}</div>
       </fieldset>
+      <fieldset class="field">
+        <legend>Spoken language</legend>
+        <div class="option-grid">${Object.entries(INTERVIEW_LANGUAGES).map(([code, label]) => `
+          <button type="button" class="option" data-option="language" data-value="${code}" aria-pressed="${(state.language || 'en') === code}">${label}</button>`).join('')}</div>
+      </fieldset>
       <div class="form-row">
         <fieldset class="field"><legend>Difficulty</legend><div class="option-grid">${selection('difficulty', ['Beginner', 'Intermediate', 'Advanced'])}</div></fieldset>
         <fieldset class="field"><legend>Duration</legend><div class="option-grid">${selection('duration', ['15 min', '30 min', '45 min', '60 min'])}</div></fieldset>
@@ -488,6 +494,7 @@ function setup() {
       <div><dt>Target role</dt><dd>${escapeHtml(role || 'Not set')}</dd></div>
       <div><dt>Resume</dt><dd>${escapeHtml(getLatestResume()?.original_filename || 'No resume selected')}</dd></div>
       <div><dt>Format</dt><dd>${escapeHtml(state.type)}</dd></div>
+      <div><dt>Language</dt><dd>${INTERVIEW_LANGUAGES[state.language || 'en']}</dd></div>
       <div><dt>Interviewer voice</dt><dd id="interviewer-voice" aria-live="polite">Checking…</dd></div>
       <div><dt>Difficulty</dt><dd>${escapeHtml(state.difficulty)}</dd></div>
       <div><dt>Duration</dt><dd>${escapeHtml(state.duration)}</dd></div>
@@ -649,7 +656,7 @@ function noteListeningSpeech() {
   if (state.speaker) state.listeningAcknowledgments?.noteSpeech();
 }
 
-function normalizeSpeechText(value) { return value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim(); }
+function normalizeSpeechText(value) { return value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim(); }
 function speechSimilarity(left, right) {
   const leftWords = new Set(normalizeSpeechText(left).split(' ').filter(Boolean));
   const rightWords = new Set(normalizeSpeechText(right).split(' ').filter(Boolean));
@@ -893,7 +900,7 @@ async function submitRecordedAnswer() {
       updateRealtimeStatus('Transcribing the saved recording…');
       const timeout = setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS);
       try {
-        const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(capture, controller.signal), controller.signal);
+        const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(capture, controller.signal, state.language), controller.signal);
         transcript = result.text;
       } finally {
         clearTimeout(timeout);
@@ -1050,10 +1057,10 @@ async function submitVoiceAnswer() {
 async function initializeRealtimeInterview() {
   if (state.voiceInitialized) return;
   state.voiceInitialized = true;
-  state.speechRecognition = new BrowserSpeechToTextProvider();
-  state.recordedSpeech = new RecordedSpeechProvider();
+  state.speechRecognition = new BrowserSpeechToTextProvider(state.language);
+  state.recordedSpeech = new RecordedSpeechProvider(state.language);
   state.preferRecording = !state.speechRecognition.available;
-  state.textToSpeech = new BrowserTextToSpeechProvider();
+  state.textToSpeech = new BrowserTextToSpeechProvider(state.language);
   if (state.interviewerVoice) state.textToSpeech.preferServer = true;
   if (!state.interviewId || !getSessionMarker()) { setRealtimeState('IDLE', 'Sign in to start the real interview.'); return; }
   try {
@@ -1072,15 +1079,14 @@ async function initializeRealtimeInterview() {
     return;
   }
   const id = state.interviewId;
-  state.listeningAcknowledgments = new ListeningAcknowledgments(id);
+  state.listeningAcknowledgments = new ListeningAcknowledgments(id, state.language);
   const cameraRequest = toggleCamera();
   const settingsRequest = voiceApi.settings({
-    period: state.welcomePeriod, interviewerVoice: state.interviewerVoice, signal: AbortSignal.timeout?.(2000),
+    period: state.welcomePeriod, interviewerVoice: state.interviewerVoice, language: state.language, signal: AbortSignal.timeout?.(2000),
   })
     .then(voiceSettings => {
       if (state.view !== 'interview' || state.interviewId !== id) return;
       if (voiceSettings?.use_server_synthesis) state.textToSpeech.preferServer = true;
-      if (voiceSettings?.use_live_transcription === false) state.recordedSpeech.preferLiveTranscript = false;
       if (voiceSettings?.welcome_text) {
         state.welcomeText = voiceSettings.welcome_text;
         const welcome = document.querySelector('#interview-welcome');
@@ -1831,6 +1837,7 @@ async function prepareInterview() {
     resume_id: getLatestResume().id,
     job_description: state.jobDescription,
     interview_type: state.type,
+    language: state.language || 'en',
     difficulty: state.difficulty,
     duration_target_minutes: Number.parseInt(state.duration, 10),
   };
@@ -1859,14 +1866,17 @@ function enterInterview(interview, question) {
   const welcomePeriod = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
   const opening = question.question_number === 1;
   const interviewerName = interview.interviewer_name || INTERVIEWER_NAME;
+  const language = interview.language || 'en';
   setActiveQuestion(question);
   Object.assign(state, {
     interviewId: interview.id, type: interview.interview_type, difficulty: interview.difficulty, duration: `${duration} min`,
-    interviewerVoice: interview.interviewer_voice, interviewerName,
+    interviewerVoice: interview.interviewer_voice, interviewerName, language,
     interviewDeadline: Date.parse(interview.expires_at) || Date.now() + duration * 60000,
     sttFallback: false, micPaused: false, timerEnded: false,
     welcomePeriod, welcomeQuestionId: opening ? question.id : null, welcomePending: opening,
-    welcomeText: `Good ${welcomePeriod}! I'm ${interviewerName} from InterviewAI. Pause when you're done speaking and I'll move on automatically.`,
+    welcomeText: language === 'hi'
+      ? `नमस्ते! मैं ${interviewerName} हूँ, InterviewAI से। जवाब पूरा होने पर थोड़ा रुकें।`
+      : `Good ${welcomePeriod}! I'm ${interviewerName} from InterviewAI. Pause when you're done speaking and I'll move on automatically.`,
     interviewState: 'IDLE', view: 'interview',
   });
   window.scrollTo(0, 0);

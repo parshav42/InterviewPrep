@@ -54,6 +54,7 @@ class Interview(Base):
     interview_type: Mapped[str] = mapped_column(String(50))
     difficulty: Mapped[str] = mapped_column(String(30))
     interviewer_voice: Mapped[str | None] = mapped_column(String(30))
+    language: Mapped[str] = mapped_column(String(2), default="en", server_default="en")
     duration_target_minutes: Mapped[int] = mapped_column(Integer)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

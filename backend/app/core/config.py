@@ -13,8 +13,10 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_ROOT if (BACKEND_ROOT / "index.html").is_file() else BACKEND_ROOT.parent
 VOICE_MODEL_NAME = "vosk-model-small-en-us-0.15"
+HINDI_VOICE_MODEL_NAME = "vosk-model-small-hi-0.22"
 VOICE_DATA_ROOT = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "InterviewPrep"
 DEFAULT_INTERVIEWER_NAME = "Satish Khoche"
+InterviewLanguage = Literal["en", "hi"]
 
 
 class InterviewerVoice(StrEnum):
@@ -100,6 +102,7 @@ class Settings(BaseSettings):
     hf_model: str = "Qwen/Qwen3-4B-Instruct-2507:fastest"
     speech_api_key: str | None = None
     vosk_model_dir: Path = VOICE_DATA_ROOT / VOICE_MODEL_NAME
+    vosk_hindi_model_dir: Path = VOICE_DATA_ROOT / HINDI_VOICE_MODEL_NAME
     tts_api_key: str | None = None
     elevenlabs_api_key: SecretStr | None = None
     elevenlabs_voice_id: str = ""

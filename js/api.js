@@ -78,27 +78,30 @@ export async function api(path, options = {}) {
 }
 
 export const voiceApi = {
-  settings({ period, interviewerVoice, signal } = {}) {
+  settings({ period, interviewerVoice, language, signal } = {}) {
     const params = new URLSearchParams();
     if (period) params.set('period', period);
     if (interviewerVoice) params.set('interviewer_voice', interviewerVoice);
+    if (language === 'hi') params.set('language', language);
     return api(`/api/voice/settings${params.size ? `?${params}` : ''}`, { signal });
   },
-  openLiveTranscription() {
+  openLiveTranscription(language) {
     const url = new URL(apiUrl('/api/voice/transcribe/live'), window.location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (language === 'hi') url.searchParams.set('language', language);
     return new WebSocket(url);
   },
-  async synthesize(text, { questionId, interviewId, signal }) {
-    const body = JSON.stringify({ text, question_id: questionId, interview_id: interviewId });
+  async synthesize(text, { questionId, interviewId, language, signal }) {
+    const body = JSON.stringify({ text, question_id: questionId, interview_id: interviewId, language });
     const response = await apiResponse('/api/voice/synthesize', { method: 'POST', body, signal });
     if (!response.headers.get('Content-Type')?.startsWith('audio/')) throw new Error('The server did not return question audio.');
     return response.blob();
   },
-  transcribe({ recording, speechStartMs }, signal) {
+  transcribe({ recording, speechStartMs }, signal, language) {
     const body = new FormData();
     body.append('audio', recording, 'answer');
     if (speechStartMs > 0) body.append('speech_start_ms', String(speechStartMs));
+    if (language === 'hi') body.append('language', language);
     return api('/api/voice/transcribe', { method: 'POST', body, signal });
   },
 };

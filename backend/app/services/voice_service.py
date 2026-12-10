@@ -12,7 +12,7 @@ import wave
 
 import httpx
 
-from app.core.config import InterviewerVoice, Settings, get_settings
+from app.core.config import InterviewerVoice, InterviewLanguage, Settings, get_settings
 
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
@@ -55,11 +55,15 @@ def get_speech_model(model_dir: Path):
         return load_speech_model(model_dir)
 
 
+def speech_model_dir(settings: Settings, language: InterviewLanguage) -> Path:
+    return settings.vosk_hindi_model_dir if language == "hi" else settings.vosk_model_dir
+
+
 class VoskTranscription:
-    def __init__(self) -> None:
+    def __init__(self, language: InterviewLanguage = "en") -> None:
         from vosk import KaldiRecognizer
 
-        model = get_speech_model(get_settings().vosk_model_dir)
+        model = get_speech_model(speech_model_dir(get_settings(), language))
         self.recognizer = KaldiRecognizer(model, SAMPLE_RATE)
         self.segments: list[str] = []
 
@@ -77,12 +81,12 @@ class VoskTranscription:
 
 
 class VoskSpeechProvider:
-    def transcribe_audio(self, audio: bytes, content_type: str, speech_start_ms: int = 0) -> str:
+    def transcribe_audio(self, audio: bytes, content_type: str, speech_start_ms: int = 0, language: InterviewLanguage = "en") -> str:
         if not _transcription_slot.acquire(blocking=False):
             raise RuntimeError("Server transcription is busy")
         try:
             pcm = self.decode_audio(audio, AUDIO_FORMATS[content_type], speech_start_ms)
-            transcription = VoskTranscription()
+            transcription = VoskTranscription(language)
             for offset in range(0, len(pcm), 8000):
                 transcription.accept(pcm[offset:offset + 8000])
             return transcription.finish()
@@ -119,7 +123,7 @@ class GroqTranscriptionProvider:
         self.available = bool(self.api_key)
         self.transport = transport
 
-    async def transcribe_pcm(self, pcm: bytes) -> str:
+    async def transcribe_pcm(self, pcm: bytes, language: InterviewLanguage = "en") -> str:
         if not self.available:
             raise RuntimeError("Groq transcription is disabled")
         audio = BytesIO()
@@ -134,7 +138,7 @@ class GroqTranscriptionProvider:
                 "https://api.groq.com/openai/v1/audio/transcriptions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 files={"file": ("answer.wav", audio.getvalue(), "audio/wav")},
-                data={"model": "whisper-large-v3-turbo", "response_format": "json", "language": "en", "temperature": "0"},
+                data={"model": "whisper-large-v3-turbo", "response_format": "json", "language": language, "temperature": "0"},
             )
             response.raise_for_status()
         payload = response.json()
@@ -145,7 +149,7 @@ class GroqTranscriptionProvider:
 
 
 class DeterministicTextToSpeechProvider:
-    def generate_speech(self, text: str) -> bytes:
+    def generate_speech(self, text: str, language: InterviewLanguage = "en") -> bytes:
         payload = " ".join(text.split())
         executable = shutil.which("espeak-ng") or shutil.which("espeak")
         if not executable:
@@ -153,7 +157,7 @@ class DeterministicTextToSpeechProvider:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "voice.wav"
             subprocess.run(
-                [executable, "-v", "en-us", "-s", "155", "-w", str(output), "--stdin"],
+                [executable, "-v", "hi" if language == "hi" else "en-us", "-s", "155", "-w", str(output), "--stdin"],
                 input=payload.encode(),
                 check=True,
                 capture_output=True,
@@ -177,15 +181,18 @@ class ElevenLabsTextToSpeechProvider:
     def available(self) -> bool:
         return bool(self.api_key and self.voice_id)
 
-    async def generate_speech(self, text: str) -> bytes:
+    async def generate_speech(self, text: str, language: InterviewLanguage = "en") -> bytes:
         if not self.api_key or not self.voice_id:
             raise RuntimeError("ElevenLabs voice is not configured")
+        payload = {"text": text, "model_id": self.model_id}
+        if language == "hi":
+            payload["language_code"] = language
         async with asyncio.timeout(self.timeout), httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
             response = await client.post(
                 f"https://api.elevenlabs.io/v1/text-to-speech/{quote(self.voice_id, safe='')}",
                 params={"output_format": "mp3_44100_128"},
                 headers={"xi-api-key": self.api_key.get_secret_value(), "Accept": "audio/mpeg"},
-                json={"text": text, "model_id": self.model_id},
+                json=payload,
             )
             response.raise_for_status()
         content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()

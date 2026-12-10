@@ -1,4 +1,4 @@
-import { voiceApi } from './api.js?v=workspace-15';
+import { voiceApi } from './api.js?v=workspace-16';
 
 const SPEECH_TAIL_DELAY_MS = 500;
 const SPEECH_START_TIMEOUT_MS = 2500;
@@ -17,9 +17,14 @@ const ACKNOWLEDGMENTS = [
   { text: 'Mm-hmm.', echo: /^(?:m+\s*h+m+|h+m+|uh huh)$/ },
   { text: 'Okay.', echo: /^(?:okay|ok)$/ },
 ];
+const HINDI_ACKNOWLEDGMENTS = [
+  { text: 'हम्म।', echo: /^(?:हम्म|हुम्म|हूँ)$/ },
+  { text: 'ठीक है।', echo: /^ठीक है$/ },
+];
 
 export class BrowserTextToSpeechProvider {
-  constructor() {
+  constructor(language = 'en') {
+    this.language = language;
     this.synthesis = window.speechSynthesis;
     this.preferServer = !this.synthesis || !window.SpeechSynthesisUtterance;
     this.playbackId = 0;
@@ -44,7 +49,7 @@ export class BrowserTextToSpeechProvider {
           if (isCurrent()) this.request.abort();
         }, 20000);
         try {
-          const blob = await voiceApi.synthesize(text, { questionId, interviewId, signal: this.request.signal });
+          const blob = await voiceApi.synthesize(text, { questionId, interviewId, language: this.language, signal: this.request.signal });
           if (!isCurrent()) return;
           this.cachedSpeech = { text, blob };
         } finally {
@@ -82,7 +87,8 @@ export class BrowserTextToSpeechProvider {
     };
     try {
       const utterance = new SpeechSynthesisUtterance(text);
-      const voice = this.synthesis.getVoices().find(item => item.lang?.toLowerCase().startsWith('en'));
+      const voice = this.synthesis.getVoices().find(item => item.lang?.toLowerCase().startsWith(this.language));
+      if (this.language === 'hi' && !voice) return fallback();
       utterance.lang = voice?.lang || 'en-US';
       if (voice) utterance.voice = voice;
       utterance.rate = text.length > 180 ? 0.91 : 0.98;
@@ -128,8 +134,10 @@ export class BrowserTextToSpeechProvider {
 }
 
 export class ListeningAcknowledgments {
-  constructor(interviewId) {
+  constructor(interviewId, language = 'en') {
     this.interviewId = interviewId;
+    this.language = language;
+    this.cues = language === 'hi' ? HINDI_ACKNOWLEDGMENTS : ACKNOWLEDGMENTS;
     this.clips = new Map();
     this.nextClip = 0;
     this.echoUntil = 0;
@@ -147,8 +155,8 @@ export class ListeningAcknowledgments {
   loadClips() {
     this.request = new AbortController();
     const { signal } = this.request;
-    for (const cue of ACKNOWLEDGMENTS) {
-      voiceApi.synthesize(cue.text, { interviewId: this.interviewId, signal }).then(blob => {
+    for (const cue of this.cues) {
+      voiceApi.synthesize(cue.text, { interviewId: this.interviewId, language: this.language, signal }).then(blob => {
         if (signal.aborted) return;
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
@@ -159,7 +167,7 @@ export class ListeningAcknowledgments {
   }
 
   play() {
-    const cue = ACKNOWLEDGMENTS[this.nextClip];
+    const cue = this.cues[this.nextClip];
     const clip = this.clips.get(cue);
     if (!clip) return;
     this.played = true;
@@ -170,13 +178,13 @@ export class ListeningAcknowledgments {
       if (this.activeAudio !== clip.audio) return;
       this.lastCue = cue;
       this.echoUntil = performance.now() + ACKNOWLEDGMENT_ECHO_MS;
-      this.nextClip = (this.nextClip + 1) % ACKNOWLEDGMENTS.length;
+      this.nextClip = (this.nextClip + 1) % this.cues.length;
     }).catch(() => {});
   }
 
   isEcho(text) {
     if (performance.now() >= this.echoUntil) return false;
-    return this.lastCue.echo.test(text.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim());
+    return this.lastCue.echo.test(text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').replace(/\s+/g, ' ').trim());
   }
 
   pause() {
@@ -201,13 +209,18 @@ export class ListeningAcknowledgments {
 }
 
 class LiveTranscription {
-  constructor(onTranscript) {
+  constructor(onTranscript, language) {
     this.onTranscript = onTranscript;
+    this.language = language;
     this.queuedAudio = [];
     this.result = new Promise(resolve => { this.resolve = resolve; });
   }
 
-  async start(context, source) {
+  start(context, source) {
+    this.ready = this.prepare(context, source);
+  }
+
+  async prepare(context, source) {
     if (!context.audioWorklet || !window.AudioWorkletNode || !window.WebSocket || context.sampleRate < 16000) return;
     try {
       await context.audioWorklet.addModule(new URL('./voice-processor.js', import.meta.url));
@@ -224,13 +237,14 @@ class LiveTranscription {
     }
   }
 
-  begin() {
+  async begin() {
+    await this.ready;
     if (this.closed || !this.node) {
       this.stop();
       return;
     }
     try {
-      const socket = this.socket = voiceApi.openLiveTranscription();
+      const socket = this.socket = voiceApi.openLiveTranscription(this.language);
       socket.onopen = () => {
         for (const buffer of this.queuedAudio) socket.send(buffer);
         this.queuedAudio = [];
@@ -297,7 +311,9 @@ class LiveTranscription {
 }
 
 export class RecordedSpeechProvider {
-  preferLiveTranscript = true;
+  constructor(language = 'en') {
+    this.language = language;
+  }
 
   get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
@@ -340,7 +356,7 @@ export class RecordedSpeechProvider {
     analyser.fftSize = 2048;
     this.audioSource = context.createMediaStreamSource(stream);
     this.audioSource.connect(analyser);
-    this.liveTranscription = new LiveTranscription(onTranscript);
+    this.liveTranscription = new LiveTranscription(onTranscript, this.language);
     this.liveTranscription.start(context, this.audioSource);
     const samples = new Float32Array(analyser.fftSize);
     let activeFrames = 0;
@@ -428,8 +444,7 @@ export class RecordedSpeechProvider {
     this.finishing = true;
     clearInterval(this.activityTimer);
     clearTimeout(this.limitTimer);
-    const liveResult = this.preferLiveTranscript ? this.liveTranscription?.finish() : undefined;
-    if (!this.preferLiveTranscript) this.liveTranscription?.stop();
+    const liveResult = this.liveTranscription?.finish();
     const finishedRecording = this.finished;
     const speechStartMs = this.speechStartMs;
     if (recorder.state !== 'inactive') recorder.stop();
@@ -450,7 +465,8 @@ export class RecordedSpeechProvider {
 }
 
 export class BrowserSpeechToTextProvider {
-  constructor() {
+  constructor(language = 'en') {
+    this.language = language;
     this.Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     this.recognition = null;
   }
@@ -472,7 +488,7 @@ export class BrowserSpeechToTextProvider {
     }
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = 'en-US';
+    recognition.lang = this.language === 'hi' ? 'hi-IN' : 'en-US';
     recognition.onresult = event => {
       clearTimeout(this.startTimer);
       let interim = '';

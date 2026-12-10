@@ -2,7 +2,9 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import logging
+import re
 from typing import Annotated
+from unicodedata import category
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
@@ -24,17 +26,21 @@ from app.services.usage_service import record_ai_usage
 from app.middleware.llm_rate_limit import check_llm_rate_limit
 from app.core.config import get_settings
 from app.services.credit_service import debit_interviews
-from app.services.interview_questions import INTERVIEW_CLOSING_TEXT, OPENING_QUESTION_COUNT, ready_question, related_question
+from app.services.interview_questions import INTERVIEW_CLOSINGS, OPENING_QUESTION_COUNT, ready_question, related_question
 from app.services.voice_service import INTERVIEW_VOICES, ElevenLabsTextToSpeechProvider
 
 router = APIRouter(prefix="/api/interviews", tags=["interviews"])
 logger = logging.getLogger(__name__)
 preparing_questions: dict[UUID, asyncio.Task] = {}
 grading_interviews: set[UUID] = set()
+INTERVIEW_LANGUAGE_GUIDANCE = {
+    "en": "English. Ask the question in English.",
+    "hi": "Hindi. Write the spoken question in natural Hindi using Devanagari. Keep technical names and code as needed.",
+}
 
 
 def normalized_text(value: str) -> str:
-    return " ".join("".join(character.lower() if character.isalnum() else " " for character in value).split())
+    return " ".join("".join(character.lower() if character.isalnum() or category(character).startswith("M") else " " for character in value).split())
 
 
 def owned_interview(interview_id: UUID, user_id: UUID, db: Session) -> Interview:
@@ -120,7 +126,9 @@ def interview_role(interview: Interview, user: User, db: Session) -> str | None:
 def ready_interview_question(interview: Interview, user: User, db: Session, number: int) -> InterviewQuestion:
     title = interview_role(interview, user, db) if number == 2 else user.target_role
     role = f"the {title} role" if title else "this role"
-    category, question = ready_question(interview.interview_type, interview.difficulty, number, role)
+    if interview.language == "hi":
+        role = f"{title} की भूमिका" if title else "इस भूमिका"
+    category, question = ready_question(interview.interview_type, interview.difficulty, number, role, interview.language)
     return InterviewQuestion(
         interview_id=interview.id, question_number=number, question_text=question,
         category=category, difficulty=interview.difficulty,
@@ -153,6 +161,7 @@ def interviewer_context(interview: Interview, user: User, db: Session, instructi
         f"Candidate name: {user.full_name}\n"
         f"Role: {job.title if job else 'Target role'}\n"
         f"Interview type: {interview.interview_type}\n"
+        f"Interview language: {INTERVIEW_LANGUAGE_GUIDANCE[interview.language]}\n"
         f"Difficulty: {interview.difficulty}\n"
         f"Current question number: {answered + 1}\n"
         f"Maximum questions: {get_settings().max_interview_questions}\n"
@@ -316,6 +325,8 @@ async def prepare_interview_questions(interview_id: UUID) -> None:
             texts = [item.question_text for item in existing_questions]
             slots = iter(number for number in sorted(missing) if number not in occupied)
             for question in questions:
+                if interview.language == "hi" and not re.search(r"[\u0904-\u0939]", question.question):
+                    continue
                 if any(_jaccard_similarity(question.question, text) > 0.8 for text in texts):
                     continue
                 number = next(slots, None)
@@ -474,7 +485,7 @@ def answer_response(
     if interview.status == InterviewStatus.COMPLETED:
         response.is_complete = True
         response.feedback_url = f"/api/interviews/{interview.id}/feedback"
-        response.closing_text = INTERVIEW_CLOSING_TEXT
+        response.closing_text = INTERVIEW_CLOSINGS[interview.language]
     return response
 
 
@@ -523,6 +534,7 @@ async def live_followup(
     answer_mode = "written code" if planned.category.casefold() == "coding" else "spoken answer"
     context = (
         f"Role: {interview_role(interview, user, db) or 'the target role'}\n"
+        f"Interview language: {INTERVIEW_LANGUAGE_GUIDANCE[interview.language]}\n"
         f"Next question number: {next_number}\n"
         f"Latest question: {current.question_text[:600]}\n"
         f"Latest answer: {latest_answer}\n"
@@ -542,6 +554,8 @@ async def live_followup(
             )
     except (TimeoutError, ValueError, LLMProviderError) as error:
         logger.info("Live follow-up unavailable (%s)", type(error).__name__)
+        return None
+    if interview.language == "hi" and not re.search(r"[\u0904-\u0939]", draft.question):
         return None
     if any(_jaccard_similarity(draft.question, text) > 0.8 for text, _ in turns):
         return None
@@ -613,7 +627,7 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
         if draft and (draft.category == "Coding") == (next_question.category.casefold() == "coding"):
             next_question.question_text = draft.question
             next_question.category = draft.category
-        else:
+        elif interview.language == "en":
             asked = list(db.scalars(select(InterviewQuestion.question_text).where(
                 InterviewQuestion.interview_id == interview_id, InterviewQuestion.question_number < next_number,
             )))

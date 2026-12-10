@@ -410,6 +410,38 @@ test('typed fallback, deadline, and practice data removal', async ({ page, reque
   await expect(page.getByText('No resume uploaded')).toBeVisible();
 });
 
+test('Hindi interview displays the spoken draft while the candidate is answering', async ({ page, request }) => {
+  const email = `e2e-hindi-${Date.now()}@example.com`;
+  expect((await request.post('/api/auth/register', { data: { email, password, full_name: 'Hindi Candidate' } })).status()).toBe(201);
+  const headers = await loginSession(page.request, email);
+  expect((await request.put('/api/user/target-role', { headers, data: { target_role: 'Backend Engineer' } })).ok()).toBeTruthy();
+  await page.addInitScript(() => {
+    window.speechSynthesis.getVoices = () => [{ lang: 'hi-IN', name: 'Hindi test voice' }];
+    window.speechSynthesis.speak = utterance => setTimeout(() => { utterance.onstart?.(); utterance.onend?.(); }, 50);
+    window.SpeechRecognition = class {
+      start() { window.__hindiRecognition = this; this.onstart?.(); }
+      stop() {}
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Start new interview/ }).click();
+  await page.locator('#resume-input').setInputFiles({ name: 'resume.pdf', mimeType: 'application/pdf', buffer: pdfFixture() });
+  await page.getByRole('button', { name: /Continue to job setup/ }).click();
+  await page.getByRole('button', { name: 'Hindi (हिन्दी)' }).click();
+  const created = page.waitForResponse(response => response.url().endsWith('/api/interviews') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Start interview' }).click();
+  expect((await (await created).json()).language).toBe('hi');
+  await expect(page.locator('#interview-welcome')).toContainText('नमस्ते');
+  await expect(page.locator('.interviewer-card h1')).toContainText('अपने बारे में');
+  const draft = 'मैंने एक प्रोजेक्ट पर काम किया';
+  await expect.poll(() => page.evaluate(() => window.__hindiRecognition?.lang)).toBe('hi-IN');
+  await page.evaluate(transcript => window.__hindiRecognition.onresult({
+    resultIndex: 0, results: [{ isFinal: false, 0: { transcript } }],
+  }), draft);
+  await expect(page.locator('#live-transcript-text')).toHaveText(draft);
+  await expect(page.locator('.question-count')).toHaveText('Question 1');
+});
+
 test('admin sign-in, refresh, logout, and sign-in again', async ({ page, request }) => {
   await page.goto('/admin');
   await page.getByLabel('Email').fill('e2e-admin@example.com');

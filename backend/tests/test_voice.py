@@ -31,8 +31,12 @@ def test_server_text_to_speech_returns_wav():
 
 def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_arrives(client, monkeypatch):
     accepted = []
+    languages = []
 
     class Transcription:
+        def __init__(self, language):
+            languages.append(language)
+
         def accept(self, pcm, *, preview=False):
             accepted.append(pcm)
             if preview:
@@ -62,6 +66,11 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
         socket.send_text("finish")
         assert socket.receive_json() == {"text": "My spoken answer."}
     assert accepted == chunks * 2
+    with client.websocket_connect(f"{url}?language=hi", headers={**headers, "Origin": "http://testserver"}) as socket:
+        for chunk in chunks:
+            socket.send_bytes(chunk)
+        assert socket.receive_json()["partial_text"]
+    assert languages == ["en", "hi"]
 
 
 def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client, monkeypatch):
@@ -89,7 +98,8 @@ def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client
         assert parts["model"] == b"whisper-large-v3-turbo"
         return httpx.Response(upstream_status, json={"text": "Cloud transcript"})
 
-    def transcribe_locally(self, recording, content_type, speech_start_ms):
+    def transcribe_locally(self, recording, content_type, speech_start_ms, language):
+        assert language == "en"
         local.append(speech_start_ms)
         assert self.decode_audio(recording, voice.AUDIO_FORMATS[content_type], speech_start_ms) == samples
         return "Local transcript"
@@ -111,7 +121,7 @@ def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client
     assert local == [1000] and not calls
 
     settings.groq_transcription_enabled = True
-    assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is False
+    assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is True
     assert client.get("/health/voice").json() == {"recorded_transcription": "groq"}
     assert transcribe().json() == {"text": "Cloud transcript"}
     assert local == [1000] and len(calls) == 1

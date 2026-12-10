@@ -1,5 +1,6 @@
 import re
 
+from app.core.config import InterviewLanguage
 from app.services.llm.interview_prompts import interview_format
 
 
@@ -9,6 +10,44 @@ OPENING_QUESTIONS = (
 )
 OPENING_QUESTION_COUNT = len(OPENING_QUESTIONS)
 INTERVIEW_CLOSING_TEXT = "That wraps up our interview. Thank you for your time. You'll see your feedback shortly."
+INTERVIEW_CLOSINGS = {
+    "en": INTERVIEW_CLOSING_TEXT,
+    "hi": "आज का इंटरव्यू यहीं समाप्त होता है। आपके समय के लिए धन्यवाद। आपका फ़ीडबैक जल्द ही दिखेगा।",
+}
+HINDI_OPENINGS = (
+    "क्या आप अपने बारे में थोड़ा बता सकते हैं?",
+    "अपने काम, पढ़ाई या किसी प्रोजेक्ट का एक अनुभव बताइए जिसने आपको {role} के लिए तैयार किया।",
+)
+HINDI_TECHNICAL = (
+    "किसी प्रोजेक्ट में लिया गया एक तकनीकी निर्णय समझाइए।",
+    "इस काम में आपने कौन-सा टूल इस्तेमाल किया और वह कैसे काम आया?",
+    "जब किसी समस्या का कारण स्पष्ट न हो, तो आप उसकी जाँच कैसे करते हैं?",
+    "किसी समाधान को सौंपने से पहले आप उसकी जाँच कैसे करेंगे?",
+    "अपने किसी तकनीकी प्रोजेक्ट में आप क्या सुधार करना चाहेंगे?",
+    "किसी सिस्टम को ज़्यादा भरोसेमंद बनाने के लिए आप क्या करेंगे?",
+    "किसी बदलाव से प्रदर्शन सुधरा या नहीं, यह आप कैसे मापेंगे?",
+    "आप कैसे तय करेंगे कि नया समाधान बनाएँ या मौजूदा समाधान इस्तेमाल करें?",
+)
+HINDI_HR = (
+    "आपको {role} में क्या दिलचस्प लगता है?",
+    "आपके अनुभव का कौन-सा हिस्सा इस भूमिका में सबसे काम आएगा?",
+    "किस तरह के माहौल में आप टीम के साथ सबसे अच्छा काम करते हैं?",
+    "जब कई काम ज़रूरी हों, तो आप प्राथमिकता कैसे तय करते हैं?",
+    "अपनी अगली भूमिका में आप कौन-सा कौशल विकसित करना चाहेंगे?",
+    "किस तरह का फ़ीडबैक आपको बेहतर काम करने में मदद करता है?",
+    "जब आपको मदद चाहिए होती है, तो आप अपनी टीम को कैसे बताते हैं?",
+    "नई टीम में शामिल होने पर आप कैसे तालमेल बिठाते हैं?",
+)
+HINDI_BEHAVIORAL = (
+    "किसी मुश्किल काम की ज़िम्मेदारी लेने का एक अनुभव बताइए।",
+    "ऐसा अनुभव बताइए जब किसी साथी का काम करने का तरीका आपसे अलग था।",
+    "कोई ऐसा काम बताइए जिसके लिए आपको कुछ नया जल्दी सीखना पड़ा।",
+    "किसी असफलता का उदाहरण दीजिए जिससे आपके काम करने का तरीका बदला।",
+    "ऐसा अनुभव बताइए जब आपने फ़ीडबैक के आधार पर अपने काम में बदलाव किया।",
+    "काम पर किसी असहमति का उदाहरण दीजिए और बताइए कि आपने उसे कैसे संभाला।",
+    "ऐसा समय बताइए जब आपने किसी समस्या को बढ़ने से पहले पहचान लिया।",
+    "समय पर काम पूरा करने के लिए योजना बदलने का एक अनुभव बताइए।",
+)
 
 TECHNICAL_QUESTIONS = (
     "Could you explain a technical decision you made on a project relevant to {role}?",
@@ -124,7 +163,18 @@ FOLLOWUP_PROBES = {
 }
 
 
-def ready_question(interview_type: str, difficulty: str, number: int, role: str) -> tuple[str, str]:
+def ready_question(
+    interview_type: str, difficulty: str, number: int, role: str, language: InterviewLanguage = "en",
+) -> tuple[str, str]:
+    if language == "hi":
+        if 1 <= number <= OPENING_QUESTION_COUNT:
+            return "HR", HINDI_OPENINGS[number - 1].format(role=role)
+        category = interview_format(interview_type)
+        if category == "mixed":
+            category = ("technical", "hr", "behavioral")[(number - 3) % 3]
+        questions = {"technical": HINDI_TECHNICAL, "hr": HINDI_HR, "behavioral": HINDI_BEHAVIORAL}[category]
+        text = questions[(number - 3) % len(questions)]
+        return {"technical": "Technical", "hr": "HR", "behavioral": "Behavioral"}[category], text.format(role=role)
     if 1 <= number <= OPENING_QUESTION_COUNT:
         return "HR", OPENING_QUESTIONS[number - 1].format(role=role)
     questions = QUESTION_BANKS[interview_format(interview_type)]
