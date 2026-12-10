@@ -30,6 +30,12 @@ class VerifyEmailRequest(ActionTokenRequest):
     password: str = Field(min_length=1, max_length=128)
 
 
+class VerifyEmailCodeRequest(EmailRequest):
+    code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
+    verification_token: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")] | None = None
+    password: str | None = Field(default=None, min_length=1, max_length=128)
+
+
 class PasswordResetRequest(ActionTokenRequest):
     password: str = Field(min_length=12, max_length=128)
 
@@ -70,4 +76,5 @@ class AuthResponse(BaseModel):
     mfa_available: bool
     admin_mfa_required: bool
     verification_required: bool = False
+    email_verification_token: str | None = None
     guest_max_interview_minutes: int | None = None

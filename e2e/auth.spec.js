@@ -12,7 +12,46 @@ test('mobile sign-in keeps guest access and account recovery visible', async ({ 
   await expect(page.getByRole('button', { name: 'Send reset link' })).toBeVisible();
   await page.getByRole('button', { name: 'Back to sign in' }).click();
   await page.getByRole('button', { name: 'Resend verification' }).click();
-  await expect(page.getByRole('button', { name: 'Send verification email' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send code', exact: true })).toBeVisible();
+});
+
+test('signup opens email verification and can resend a six-digit code', async ({ page }) => {
+  const email = 'verify@example.com';
+  const proof = 'a'.repeat(43);
+  await page.route('**/api/auth/register', route => route.fulfill({
+    status: 201, json: { message: 'Check your email.', email_verification_token: proof },
+  }));
+  let resent = false;
+  await page.route('**/api/auth/resend-verification', route => {
+    expect(route.request().postDataJSON()).toEqual({ email });
+    resent = true;
+    return route.fulfill({ status: 202, json: { message: 'If verification is available for this address, you’ll receive a new code.' } });
+  });
+  await page.route('**/api/auth/verify-email-code', route => {
+    expect(route.request().postDataJSON()).toEqual({ email, code: resent ? '045678' : '012345', verification_token: proof });
+    return resent ? route.fulfill({ json: { status: 'verified' } })
+      : route.fulfill({ status: 400, json: { detail: 'Could not verify your email. Check your details or request a new code.' } });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  await page.getByLabel('Full name').fill('Browser Test Candidate');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('heading', { name: 'Verify your email' })).toBeVisible();
+  await expect(page.getByLabel('Password', { exact: true })).toHaveCount(0);
+  const code = page.getByLabel('Verification code');
+  await code.fill('012345');
+  await page.getByRole('button', { name: 'Verify email', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Could not verify your email');
+  await page.getByRole('button', { name: 'Resend code' }).click();
+  await expect(page.getByRole('status')).toContainText('receive a new code');
+  await expect(code).toHaveValue('');
+  await code.fill('045678');
+  await page.getByRole('button', { name: 'Verify email', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Email verified. You can sign in now.');
+  await expect(page.getByLabel('Email')).toHaveValue(email);
 });
 
 test('candidate registration, cookie login, session restore and logout', async ({ page }) => {

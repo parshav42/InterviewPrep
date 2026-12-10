@@ -1,4 +1,4 @@
-import { api, apiResponse, authApi, getSessionMarker, normalizeApiError } from './js/api.js?v=workspace-20';
+import { api, apiResponse, authApi, getSessionMarker, normalizeApiError } from './js/api.js?v=workspace-21';
 
 const REFRESH_INTERVAL_MS = 15000;
 let refreshTimer;

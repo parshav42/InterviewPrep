@@ -1,19 +1,36 @@
 from datetime import timedelta
 import logging
+from secrets import randbelow
+from uuid import UUID
 
 import httpx
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.security import random_token, token_digest, utcnow
+from app.core.security import keyed_digest, random_token, token_digest, utcnow
 from app.db.database import SessionLocal
 from app.db.models.user import AuthActionToken, User
 
 logger = logging.getLogger(__name__)
 VERIFY = "verify-email"
+VERIFY_CODE = "verify-email-code"
+VERIFY_PROOF = "verify-email-proof"
 RESET = "reset-password"
-TOKEN_LIFETIMES = {VERIFY: timedelta(hours=24), RESET: timedelta(minutes=30)}
+CODE_MINUTES = 10
+
+
+def verification_code_digest(user_id: UUID, code: str) -> str:
+    return keyed_digest(VERIFY_CODE, f"{user_id}:{code}")
+
+
+def new_verification_proof(db: Session, user_id: UUID | None) -> str:
+    token = random_token()
+    # Return the same response shape for duplicate signups without authorizing them.
+    if user_id is not None:
+        db.add(AuthActionToken(token_digest=token_digest(token), user_id=user_id,
+                               purpose=VERIFY_PROOF, expires_at=utcnow() + timedelta(minutes=30)))
+    return token
 
 
 def send_auth_email(email: str, subject: str, text: str) -> None:
@@ -33,23 +50,38 @@ def deliver_action_email(email: str, purpose: str) -> None:
         return
     with SessionLocal() as db:
         user = db.scalar(select(User).where(User.email == email, User.is_active.is_(True)).with_for_update())
-        if not user or (purpose == VERIFY and user.email_verified) or (purpose == RESET and not user.email_verified):
+        if not user or (purpose == VERIFY_CODE and user.email_verified) or (purpose == RESET and not user.email_verified):
             return
         now = utcnow()
-        token = random_token()
+        if purpose == VERIFY_CODE:
+            db.execute(update(AuthActionToken).where(
+                AuthActionToken.user_id == user.id, AuthActionToken.purpose == VERIFY_CODE,
+                AuthActionToken.consumed_at.is_(None), AuthActionToken.expires_at > now,
+            ).values(consumed_at=now))
+            prior_codes = select(AuthActionToken.token_digest).where(
+                AuthActionToken.user_id == user.id, AuthActionToken.purpose == VERIFY_CODE,
+            )
+            prior_digests = set(db.scalars(prior_codes))
+            code = f"{randbelow(1_000_000):06d}"
+            digest = verification_code_digest(user.id, code)
+            while digest in prior_digests:
+                code = f"{randbelow(1_000_000):06d}"
+                digest = verification_code_digest(user.id, code)
+            expires = now + timedelta(minutes=CODE_MINUTES)
+            subject = "Your InterviewAI verification code"
+            message = f"Your verification code is {code}. It expires in {CODE_MINUTES} minutes.\n\nEnter it in InterviewAI to verify your email."
+        else:
+            token = random_token()
+            digest = token_digest(token)
+            expires = now + timedelta(minutes=30)
+            subject = "Reset your InterviewAI password"
+            link = f"{settings.auth_public_url.rstrip('/')}/#{RESET}={token}"
+            message = f"Choose a new password using this one-time link:\n\n{link}"
         db.execute(delete(AuthActionToken).where(AuthActionToken.expires_at <= now))
-        db.add(AuthActionToken(
-            token_digest=token_digest(token), user_id=user.id,
-            purpose=purpose, expires_at=now + TOKEN_LIFETIMES[purpose],
-        ))
+        db.add(AuthActionToken(token_digest=digest, user_id=user.id, purpose=purpose, expires_at=expires))
         db.commit()
-    link = f"{settings.auth_public_url.rstrip('/')}/#{purpose}={token}"
-    subject, lead = (
-        ("Verify your InterviewAI email", "Confirm your email address")
-        if purpose == VERIFY else ("Reset your InterviewAI password", "Choose a new password")
-    )
     try:
-        send_auth_email(email, subject, f"{lead} using this one-time link:\n\n{link}\n\nIf you did not request this, you can ignore this email.")
+        send_auth_email(email, subject, f"{message}\n\nIf you did not request this, you can ignore this email.")
     except httpx.HTTPStatusError as error:
         logger.warning("Auth email delivery failed for %s (HTTP %s)", purpose, error.response.status_code)
     except httpx.HTTPError as error:

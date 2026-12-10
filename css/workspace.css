@@ -281,7 +281,7 @@ textarea { resize: vertical; }
 }
 .auth-form { grid-row: 2; width: min(100%, 390px); }
 .auth-form header { margin-bottom: 26px; }
-.auth-form header p { margin-top: 8px; }
+.auth-form header p { margin-top: 8px; overflow-wrap: anywhere; }
 .auth-form h1 { font-size: clamp(33px, 3.5vw, 46px); }
 .auth-form input { min-height: 48px; }
 .auth-password {

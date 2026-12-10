@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+import re
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -29,6 +30,12 @@ def mailbox(monkeypatch):
     mail = []
 
     def send(email, subject, text):
+        if subject == "Your InterviewAI verification code":
+            assert "10 minutes" in text and "https://" not in text
+            code = re.search(r"Your verification code is ([0-9]{6})\.", text)
+            assert code is not None
+            mail.append({"code": code[1]})
+            return
         link = urlsplit(next(line for line in text.splitlines() if line.startswith("https://")))
         assert not link.query
         mail.append(parse_qs(link.fragment))
@@ -112,24 +119,51 @@ def test_expired_sessions_and_old_bearer_tokens(client):
     assert client.get("/api/user/profile", headers={"Authorization": "Bearer obsolete-session"}).status_code == 401
 
 
-def test_verification_resend_expiry_and_reuse(client, mailbox):
+def test_verification_code_expiry_rotation_and_reuse(client, mailbox, monkeypatch):
+    monkeypatch.setattr(get_settings(), "auth_require_verified_email", True)
+    issued_codes = iter([42, 12345, 12345, 654321])
+    monkeypatch.setattr(auth_email, "randbelow", lambda _: next(issued_codes))
     email = "verify@example.com"
     registered = register_account(client, email)
-    old_token = mailbox[-1]["verify-email"][0]
-    assert old_token not in registered.text
+    proof = registered.json()["email_verification_token"]
+    assert mailbox[-1]["code"] == "000042" and "000042" not in registered.text
+    assert login_account(client, email).status_code == 403
     with SessionLocal() as db:
-        db.get(AuthActionToken, token_digest(old_token)).expires_at = utcnow() - timedelta(seconds=1)
+        db.execute(update(AuthActionToken).where(AuthActionToken.purpose == auth_email.VERIFY_CODE)
+                   .values(expires_at=utcnow() - timedelta(seconds=1)))
         db.commit()
-    assert client.post("/api/auth/verify-email", json={"token": old_token, "password": PASSWORD}).status_code == 400
+    verify = "/api/auth/verify-email-code"
+    assert client.post(verify, json={"email": email, "code": "000042", "verification_token": proof}).status_code == 400
     resend = client.post("/api/auth/resend-verification", json={"email": email})
     unknown = client.post("/api/auth/resend-verification", json={"email": "unknown@example.com"})
     assert resend.status_code == unknown.status_code == 202 and resend.json() == unknown.json()
-    token = mailbox[-1]["verify-email"][0]
-    assert len(mailbox) == 2 and token != old_token
-    assert client.post("/api/auth/verify-email", json={"token": token, "password": "wrong"}).status_code == 400
-    assert client.post("/api/auth/verify-email", json={"token": token, "password": PASSWORD}).json() == {"status": "verified"}
-    assert client.post("/api/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 400
+    assert len(mailbox) == 2 and mailbox[-1]["code"] == "012345"
+    assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 202
+    assert len(mailbox) == 3 and mailbox[-1]["code"] == "654321"
+    assert client.post(verify, json={"email": email, "code": "012345", "verification_token": proof}).status_code == 400
+
+    duplicate = register_account(client, email, "different test password")
+    assert duplicate.status_code == registered.status_code and duplicate.json().keys() == registered.json().keys()
+    assert len(mailbox) == 3
+    payload = {"email": email, "code": "654321"}
+    assert client.post(verify, json=payload).status_code == 400
+    assert client.post(verify, json={**payload, "verification_token": duplicate.json()["email_verification_token"]}).status_code == 400
+    assert client.post(verify, json={**payload, "password": "wrong"}).status_code == 400
+    assert client.post(verify, json={**payload, "verification_token": proof}).json() == {"status": "verified"}
+    assert client.post(verify, json={**payload, "verification_token": proof}).status_code == 400
     assert login_account(client, email).json()["user"]["email_verified"]
+
+
+def test_previously_emailed_verification_link_still_works(client):
+    email = "existing-link@example.com"
+    register_account(client, email)
+    token = auth_email.random_token()
+    with SessionLocal() as db:
+        user_id = db.scalar(select(User.id).where(User.email == email))
+        db.add(AuthActionToken(token_digest=token_digest(token), user_id=user_id, purpose=auth_email.VERIFY,
+                               expires_at=utcnow() + timedelta(minutes=5)))
+        db.commit()
+    assert client.post("/api/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
 
 
 def test_resend_adapter_sends_auth_email(monkeypatch, caplog):
@@ -176,6 +210,7 @@ def test_email_enforcement_rollout_preserves_existing_access(client, mailbox, mo
     ("register", "register", {"email": "target@example.com", "password": PASSWORD, "full_name": "Test User"}),
     ("resend", "resend-verification", {"email": "target@example.com"}),
     ("forgot", "forgot-password", {"email": "target@example.com"}),
+    ("verify", "verify-email-code", {"email": "target@example.com", "code": "000001"}),
     ("reset", "reset-password", {"token": "a" * 43, "password": PASSWORD}),
 ])
 def test_rate_limit_persistence_and_retry_after(client, monkeypatch, action, route, payload):
@@ -197,8 +232,8 @@ def test_password_reset_revokes_both_sessions(client, mailbox):
     register_account(client, email)
     assert client.post("/api/auth/forgot-password", json={"email": email}).status_code == 202
     assert len(mailbox) == 1
-    verify = mailbox[-1]["verify-email"][0]
-    assert client.post("/api/auth/verify-email", json={"token": verify, "password": PASSWORD}).status_code == 200
+    code = mailbox[-1]["code"]
+    assert client.post("/api/auth/verify-email-code", json={"email": email, "code": code, "password": PASSWORD}).status_code == 200
     old_sessions = [session_headers(login_account(client, email)) for _ in range(2)]
     known = client.post("/api/auth/forgot-password", json={"email": email})
     unknown = client.post("/api/auth/forgot-password", json={"email": "missing@example.com"})

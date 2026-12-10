@@ -119,6 +119,7 @@ export const authApi = {
   logout: async () => { await authPost('logout'); clearSession(); },
   resend: email => authPost('resend-verification', { email }),
   verify: (token, password) => authPost('verify-email', { token, password }),
+  verifyCode: payload => authPost('verify-email-code', payload),
   forgot: email => authPost('forgot-password', { email }),
   reset: async payload => { await authPost('reset-password', payload); clearSession(); },
   setupMfa: password => authPost('mfa/setup', { password }),

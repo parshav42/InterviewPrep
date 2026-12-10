@@ -6,6 +6,7 @@ from app.core.sessions import session_cookie_name
 from app.db.database import SessionLocal
 from app.db.models.domain import AIUsage, AnalyticsEvent, Interview, ProductFeedback
 from app.db.models.user import User, UserRole
+from app.services import auth_email
 from tests.session_helpers import PASSWORD, auth_headers, login_account, register_account
 from tests.test_resumes import pdf_bytes
 
@@ -180,17 +181,24 @@ def test_guest_conversion_preserves_ownership_while_verification_is_pending(clie
     assert duplicate.status_code == 409
     assert client.get(f"/api/interviews/{interview_id}").status_code == 200
     monkeypatch.setattr(get_settings(), "auth_require_verified_email", True)
+    monkeypatch.setattr(get_settings(), "auth_email_provider", "resend")
+    monkeypatch.setattr(auth_email, "randbelow", lambda _: 42)
+    delivered = []
+    monkeypatch.setattr(auth_email, "send_auth_email", lambda email, subject, text: delivered.append((email, text)))
+    email = "needs-verification@example.com"
     result = client.post("/api/auth/guest/convert", headers=headers, json={
-        "email": "needs-verification@example.com", "password": PASSWORD, "full_name": "Candidate",
+        "email": email, "password": PASSWORD, "full_name": "Candidate",
     })
     assert result.status_code == 200 and result.json()["verification_required"]
     assert client.get(f"/api/resumes/{resume_id}").status_code == 403
     with SessionLocal() as db:
         user = db.get(User, UUID(result.json()["user"]["id"]))
         assert not user.is_guest and not user.email_verified
-        user.email_verified = True
-        db.commit()
-    assert login_account(client, "needs-verification@example.com").status_code == 200
+    assert len(delivered) == 1 and delivered[0][0] == email and "000042" in delivered[0][1]
+    assert client.post("/api/auth/verify-email-code", json={
+        "email": email, "code": "000042", "verification_token": result.json()["email_verification_token"],
+    }).status_code == 200
+    assert client.get("/api/auth/session").json()["user"]["email_verified"]
     assert client.get(f"/api/interviews/{interview_id}").status_code == 200
     assert client.get(f"/api/resumes/{resume_id}").status_code == 200
 
