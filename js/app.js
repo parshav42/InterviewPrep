@@ -792,7 +792,7 @@ async function resultsFromApi() {
       </section>
       <div class="result-grid">
         ${feedbackList('What worked', 'check', 'mint', feedback.strengths, 'No strengths were recorded.')}
-        ${feedbackList('Suggestions to try', 'chart', 'lavender', feedback.weaknesses, 'No improvement suggestions were recorded.')}
+        ${feedbackList('Where to improve', 'chart', 'lavender', feedback.weaknesses, 'No improvement areas were recorded.')}
         ${feedbackList('Practice next', 'target', 'lavender', feedback.recommended_practice, 'No practice topics were recorded.')}
         ${evaluations?.length ? `<section class="card panel score-breakdown"><h2>Average answer scores</h2>
           ${dimensions.map(([label, key]) => {

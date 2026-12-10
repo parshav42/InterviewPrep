@@ -125,23 +125,3 @@ def test_question_category_distinguishes_writing_code_from_explaining_code(quest
 def test_final_feedback_normalizes_single_recommendation():
     result = parse_structured('{"overall_score": 82, "summary": "Strong answer.", "recommended_practice": "Practice model monitoring."}', FinalFeedback)
     assert result.recommended_practice == ["Practice model monitoring."]
-
-
-@pytest.mark.asyncio
-async def test_final_feedback_prompt_makes_improvement_items_actionable():
-    class CaptureProvider(FakeProvider):
-        async def generate(self, messages, **kwargs):
-            self.messages = messages
-            return LLMResult(
-                text='{"overall_score":82,"summary":"Strong answer.","weaknesses":["Quantify the outcome."],"recommended_practice":["Practice model monitoring."]}',
-                model="test",
-                provider="test",
-            )
-
-    provider = CaptureProvider()
-    await StructuredLLMService(provider).generate_final_feedback("Backend role", "Answer evaluation notes")
-
-    prompt = provider.messages[0]["content"]
-    assert "one short, plain-language action" in prompt
-    assert "Start each item with an action verb" in prompt
-    assert "do not write a problem description without a clear next step" in prompt

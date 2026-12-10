@@ -46,14 +46,14 @@ class MockLLMProvider:
                 "The candidate referenced trade-offs and impact in ways that matched the job requirements."
             ]
             improvements = [
-                "Quantify each example's outcome to show its business impact.",
-                "Frame the problem before describing your solution.",
-                "Explain the trade-offs behind each decision."
+                "Add more quantifiable examples to reinforce the business impact of the work.",
+                "Use a tighter structure for problem framing before jumping into the solution.",
+                "Discuss decision trade-offs with more detail to show senior-level judgment."
             ]
             recommended = [
-                "Practice STAR answers with one measurable outcome each.",
-                "Compare system design options and explain their trade-offs.",
-                "Prepare a concise example of ownership and impact."
+                "Practice STAR answers with metrics.",
+                "Review system design trade-offs in depth.",
+                "Prepare structured examples around ownership and impact."
             ]
             summary = f"The candidate showed a consistent ability to discuss goals, trade-offs, and relevant experience with clear structure. The interview quality was strongest when examples included metrics and explicit decisions, so tightening those details would raise the overall score further."
             text = '{"overall_score":' + str(int(score)) + ',"summary":' + json.dumps(summary) + ',"strengths":' + json.dumps(strengths[:3]) + ',"weaknesses":' + json.dumps(improvements[:3]) + ',"recommended_practice":' + json.dumps(recommended[:3]) + '}'
