@@ -8,6 +8,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.core.security import as_utc, keyed_digest, utcnow
+from app.core.config import get_settings
 from app.db.models.user import AuthRateLimit
 
 # Window in seconds, per-address attempts, per-account or token attempts.
@@ -24,14 +25,35 @@ POLICIES = {
 
 def limit_auth_attempt(db: Session, request: Request, action: str, identifier: str) -> None:
     window, address_limit, identifier_limit = POLICIES[action]
+    address = request.client.host if request.client else "unknown"
+    limit_attempts(db, f"auth-limit:{action}", window, (
+        ("address", address, address_limit), ("subject", identifier, identifier_limit),
+    ))
+
+
+def limit_guest_signup(db: Session, request: Request) -> None:
+    settings = get_settings()
+    address = request.client.host if request.client else "unknown"
+    limit_attempts(db, "guest-signup", 86400, (
+        ("address", address, settings.guest_signups_per_ip_per_day), ("site", "all", settings.guest_signups_per_day),
+    ))
+
+
+def limit_guest_action(db: Session, user, action: str, limit: int) -> None:
+    if user.is_guest:
+        limit_attempts(db, f"guest-action:{action}", get_settings().guest_session_days * 86400, (
+            ("subject", str(user.id), limit),
+        ))
+
+
+def limit_attempts(db: Session, scope: str, window: int, buckets: tuple[tuple[str, str, int], ...]) -> None:
     now = utcnow()
     expires = now + timedelta(seconds=window)
-    address = request.client.host if request.client else "unknown"
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     table = AuthRateLimit.__table__
 
-    for dimension, value, limit in (("address", address, address_limit), ("subject", identifier, identifier_limit)):
-        key = keyed_digest(f"auth-limit:{action}:{dimension}", value)
+    for dimension, value, limit in buckets:
+        key = keyed_digest(f"{scope}:{dimension}", value)
         expired = table.c.expires_at <= now
         hit = db.execute(
             insert(table).values(bucket=key, attempts=1, expires_at=expires)

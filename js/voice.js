@@ -1,4 +1,4 @@
-import { voiceApi } from './api.js?v=workspace-19';
+import { voiceApi } from './api.js?v=workspace-20';
 
 const SPEECH_TAIL_DELAY_MS = 280;
 const SPEECH_START_TIMEOUT_MS = 2500;
@@ -322,7 +322,7 @@ export class RecordedSpeechProvider {
   get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
 
-  start(stream, { silenceMs, livePreview, onSpeech, onSpeechActivity, onTranscript, onPreviewUnavailable,
+  start(stream, { silenceMs, recordingLimitSeconds, livePreview, onSpeech, onSpeechActivity, onTranscript, onPreviewUnavailable,
     onSilence, onIdleLimit, onLimit, onInterrupted, onError }) {
     this.stop();
     const supportedMime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
@@ -333,7 +333,7 @@ export class RecordedSpeechProvider {
     });
     this.recorder = recorder;
     this.finishing = false;
-    this.remainingMs = MAX_RECORDING_MS;
+    this.remainingMs = recordingLimitSeconds ? recordingLimitSeconds * 1000 - 2000 : MAX_RECORDING_MS;
     this.heardSpeech = false;
     this.lastSpeechAt = null;
     const parts = [];

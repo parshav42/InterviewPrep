@@ -138,6 +138,7 @@ class QuestionResponse(BaseModel):
 
 class InterviewSessionResponse(InterviewResponse):
     current_question: QuestionResponse | None = None
+    product_feedback_submitted: bool = False
 
 
 class AnswerResponse(FeedbackResponse):

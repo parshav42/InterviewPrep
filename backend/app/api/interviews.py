@@ -3,17 +3,20 @@ from datetime import datetime, timezone
 import json
 import logging
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
 from app.db.database import SessionLocal, get_db
-from app.db.models.domain import Answer, Feedback, Interview, InterviewQuestion, InterviewStatus, Job, Resume
+from app.db.models.domain import AnalyticsEvent, Answer, Credit, Feedback, Interview, InterviewQuestion, InterviewStatus, Job, ProductFeedback, Resume
 from app.db.models.user import User
 from app.schemas.domain import AnswerCreate, AnswerResponse, FeedbackResponse, InterviewCreate, InterviewResponse, InterviewSessionResponse, QuestionResponse
 from app.schemas.ai import FinalFeedback, QuestionOutput
@@ -24,9 +27,11 @@ from app.services.llm.qwen_provider import LLMProviderError
 from app.services.usage_service import record_ai_usage
 from app.middleware.llm_rate_limit import check_llm_rate_limit
 from app.core.config import get_settings
+from app.core.auth_rate_limit import limit_guest_action
 from app.services.credit_service import debit_interviews
 from app.services.interview_questions import INTERVIEW_CLOSINGS, OPENING_QUESTION_COUNT, ready_question, related_question
 from app.services.voice_service import INTERVIEW_VOICES, ElevenLabsTextToSpeechProvider
+from app.services.product_analytics import consented_visitor, device_category, emit_event, role_category
 
 router = APIRouter(prefix="/api/interviews", tags=["interviews"])
 logger = logging.getLogger(__name__)
@@ -138,6 +143,10 @@ def ready_interview_question(interview: Interview, user: User, db: Session, numb
     )
 
 
+def question_limit(interview: Interview) -> int:
+    return interview.question_limit or get_settings().max_interview_questions
+
+
 def interviewer_context(
     interview: Interview, user: User, db: Session, instruction: str, *,
     include_prepared: bool = False, evaluation_turn: int | None = None, quality: str | None = None,
@@ -165,7 +174,7 @@ def interviewer_context(
         f"Interview type: {interview.interview_type}\n"
         f"Interview language: {INTERVIEW_LANGUAGE_GUIDANCE[interview.language]}\n"
         f"Difficulty: {interview.difficulty}\n"
-        f"Maximum questions: {get_settings().max_interview_questions}\n"
+        f"Maximum questions: {question_limit(interview)}\n"
         f"Instruction: {instruction}\n"
         f"{turn_context}"
         f"Resume summary (includes optional topic ideas): {str(profile)[:2400]}\n"
@@ -177,6 +186,14 @@ def interviewer_context(
 
 @router.post("", response_model=InterviewResponse, status_code=201)
 def create_interview(payload: InterviewCreate, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> Interview:
+    settings = get_settings()
+    if user.is_guest:
+        if payload.duration_target_minutes > settings.guest_max_interview_minutes:
+            raise HTTPException(422, f"Guest interviews are limited to {settings.guest_max_interview_minutes} minutes.")
+        limit_guest_action(db, user, "interview_draft", 12)
+        balance = db.scalar(select(Credit.balance_minutes).where(Credit.user_id == user.id))
+        if not balance:
+            raise HTTPException(402, "Create an account to continue practising.")
     if not payload.resume_id:
         raise HTTPException(status_code=422, detail="A resume is required to start an interview")
     if not db.scalar(select(Resume).where(Resume.id == payload.resume_id, Resume.user_id == user.id, Resume.deleted_at.is_(None))):
@@ -201,7 +218,10 @@ def create_interview(payload: InterviewCreate, user: Annotated[User, Depends(cur
     interviewer_voice = INTERVIEW_VOICES[interview_format(payload.interview_type)]
     if not ElevenLabsTextToSpeechProvider(get_settings(), interviewer_voice).available:
         interviewer_voice = None
-    interview = Interview(user_id=user.id, interviewer_voice=interviewer_voice, **interview_fields)
+    interview = Interview(
+        user_id=user.id, interviewer_voice=interviewer_voice, **interview_fields,
+        question_limit=min(settings.guest_max_interview_questions, settings.max_interview_questions) if user.is_guest else None,
+    )
     db.add(interview)
     db.commit()
     db.refresh(interview)
@@ -240,6 +260,8 @@ def interview_session(interview: Interview, db: Session) -> InterviewSessionResp
         question = unanswered_question(interview.id, db)
         if question:
             response.current_question = QuestionResponse.model_validate(question)
+    elif interview.status == InterviewStatus.COMPLETED:
+        response.product_feedback_submitted = db.get(ProductFeedback, interview.id) is not None
     return response
 
 
@@ -253,7 +275,7 @@ def get_interview(interview_id: UUID, background_tasks: BackgroundTasks, user: A
 
 
 @router.post("/{interview_id}/start", response_model=InterviewSessionResponse, dependencies=[Depends(check_llm_rate_limit)])
-async def start_interview(interview_id: UUID, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> InterviewSessionResponse | Response:
+async def start_interview(interview_id: UUID, request: Request, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> InterviewSessionResponse | Response:
     interview = owned_interview(interview_id, user.id, db)
     if interview.status not in (InterviewStatus.CREATED, InterviewStatus.IN_PROGRESS):
         raise HTTPException(status_code=409, detail="Interview cannot be started")
@@ -261,7 +283,8 @@ async def start_interview(interview_id: UUID, background_tasks: BackgroundTasks,
     if existing_question and interview.status == InterviewStatus.IN_PROGRESS:
         response = interview_session(interview, db)
         db.commit()
-        background_tasks.add_task(prepare_interview_questions, interview.id)
+        if not user.is_guest:
+            background_tasks.add_task(prepare_interview_questions, interview.id)
         return response
     no_credits = JSONResponse(
         status_code=402,
@@ -286,9 +309,16 @@ async def start_interview(interview_id: UUID, background_tasks: BackgroundTasks,
             return no_credits
         raise
     if not existing_question:
-        count = max(1, min(OPENING_QUESTION_COUNT, get_settings().max_interview_questions))
+        count = max(1, min(OPENING_QUESTION_COUNT, question_limit(interview)))
         db.add_all(ready_interview_question(interview, user, db, number) for number in range(1, count + 1))
     db.flush()
+    if visitor_id := consented_visitor(request, db):
+        interview.analytics_visitor_id = visitor_id
+        interview.analytics_device = device_category(request)
+        interview.analytics_role = role_category(interview_role(interview, user, db))
+        interview.analytics_actor = "guest" if user.is_guest else "registered"
+        emit_event(db, "interview_started", request=request, interview=interview, visitor_id=visitor_id,
+                   metadata={"target_duration_seconds": interview.duration_target_minutes * 60})
     response = interview_session(interview, db)
     db.commit()
     background_tasks.add_task(prepare_interview_questions, interview.id)
@@ -304,8 +334,7 @@ def lock_interview(db: Session, interview_id: UUID, *, user_id: UUID | None = No
 
 
 async def prepare_interview_questions(interview_id: UUID) -> None:
-    limit = get_settings().max_interview_questions
-    if limit <= OPENING_QUESTION_COUNT or interview_id in preparing_questions:
+    if interview_id in preparing_questions:
         return
     try:
         with SessionLocal() as db:
@@ -313,7 +342,7 @@ async def prepare_interview_questions(interview_id: UUID) -> None:
             if not interview or interview.status != InterviewStatus.IN_PROGRESS:
                 return
             existing = set(db.scalars(select(InterviewQuestion.question_number).where(InterviewQuestion.interview_id == interview.id)))
-            missing = set(range(OPENING_QUESTION_COUNT + 1, limit + 1)) - existing
+            missing = set(range(OPENING_QUESTION_COUNT + 1, question_limit(interview) + 1)) - existing
             if not missing:
                 return
             user = db.get(User, interview.user_id)
@@ -451,6 +480,7 @@ async def save_final_feedback(interview_id: UUID, *, provider_available: bool) -
     evaluations = [feedback for _, _, feedback in answers if feedback is not None]
     final_feedback = fallback_final_feedback(evaluations, len(answers))
     result = None
+    failure = "provider_unavailable" if answers else None
     if evaluations and len(evaluations) == len(answers) and provider_available:
         evaluation_payload = json.dumps([
             {
@@ -471,7 +501,10 @@ async def save_final_feedback(interview_id: UUID, *, provider_available: bool) -
         try:
             async with asyncio.timeout(get_settings().interview_feedback_timeout_seconds):
                 final_feedback, result = await get_structured_llm_service().generate_final_feedback(context, evaluation_payload)
-        except (TimeoutError, ValueError, LLMProviderError):
+        except (TimeoutError, ValueError, LLMProviderError) as error:
+            failure = "timeout" if isinstance(error, TimeoutError) else (
+                "invalid_response" if isinstance(error, ValueError) else error.error_type
+            )
             logger.info("Using answer evaluations for the final interview feedback")
 
     with SessionLocal() as db:
@@ -482,6 +515,10 @@ async def save_final_feedback(interview_id: UUID, *, provider_available: bool) -
             return
         interview.final_feedback_json = final_feedback.model_dump()
         interview.overall_score = final_feedback.overall_score if evaluations else None
+        if result is not None:
+            emit_event(db, "feedback_generated", interview=interview)
+        elif failure is not None:
+            emit_event(db, "feedback_failed", interview=interview, error=failure)
         if result is not None:
             record_ai_usage(db, user_id=interview.user_id, interview_id=interview.id, request_type="final_feedback", result=result)
         else:
@@ -580,7 +617,7 @@ async def live_followup(
 
 
 @router.post("/{interview_id}/answer", response_model=AnswerResponse)
-async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> AnswerResponse:
+async def submit_answer(interview_id: UUID, request: Request, payload: AnswerCreate, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> AnswerResponse:
     if not lock_interview(db, interview_id, user_id=user.id):
         raise HTTPException(status_code=404, detail="Interview not found")
     interview = owned_interview(interview_id, user.id, db)
@@ -613,9 +650,10 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
     question_id, user_id = question.id, user.id
     next_number = question.question_number + 1
     settings = get_settings()
+    limit = question_limit(interview)
     followup_answer = "" if skipped or answer_kind == "give_up" else answer_text
     followup = None
-    if followup_answer and settings.llm_provider == "groq" and next_number <= settings.max_interview_questions:
+    if followup_answer and not user.is_guest and settings.llm_provider == "groq" and next_number <= limit:
         followup = await live_followup(db, interview, user, question, followup_answer)
         if not lock_interview(db, interview_id, user_id=user_id):
             raise HTTPException(status_code=404, detail="Interview not found")
@@ -633,13 +671,14 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
     )
     db.add(answer)
     next_question = None
-    if next_number <= settings.max_interview_questions:
+    if next_number <= limit:
         next_question = question_at(db, interview_id, next_number)
         if next_question is None:
             next_question = ready_interview_question(interview, user, db, next_number)
             db.add(next_question)
     else:
         mark_complete(interview)
+        emit_event(db, "interview_completed", request=request, interview=interview)
 
     draft, result = followup or (None, None)
     if next_question is not None and followup_answer:
@@ -708,7 +747,7 @@ def _safe_duration_seconds(started_at: datetime | None, ended_at: datetime | Non
 
 
 @router.post("/{interview_id}/end", response_model=InterviewResponse)
-async def end_interview(interview_id: UUID, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)], abandon: bool = False) -> Interview:
+async def end_interview(interview_id: UUID, request: Request, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)], abandon: bool = False) -> Interview:
     try:
         if not lock_interview(db, interview_id, user_id=user.id):
             raise HTTPException(status_code=404, detail="Interview not found")
@@ -727,12 +766,15 @@ async def end_interview(interview_id: UUID, background_tasks: BackgroundTasks, u
         if interview.status not in (InterviewStatus.IN_PROGRESS, InterviewStatus.CREATED):
             raise HTTPException(status_code=409, detail="Interview is already finished")
         if abandon:
-            interview.status = InterviewStatus.IN_PROGRESS
-            interview.ended_at = None
+            if interview.status == InterviewStatus.IN_PROGRESS and not db.scalar(select(AnalyticsEvent.id).where(
+                AnalyticsEvent.interview_id == interview.id, AnalyticsEvent.event_name == "interview_abandoned",
+            ).limit(1)):
+                emit_event(db, "interview_abandoned", request=request, interview=interview,
+                           duration_seconds=_safe_duration_seconds(interview.started_at, datetime.now(timezone.utc)))
             db.commit()
-            db.refresh(interview)
             return interview
         mark_complete(interview)
+        emit_event(db, "interview_completed", request=request, interview=interview)
         db.commit()
         cancel_question_preparation(interview.id)
         background_tasks.add_task(grade_interview, interview.id)
@@ -749,8 +791,37 @@ def interview_feedback(interview_id: UUID, user: Annotated[User, Depends(current
     return list(db.scalars(select(Feedback).join(Answer, Feedback.answer_id == Answer.id).join(InterviewQuestion, Answer.question_id == InterviewQuestion.id).where(InterviewQuestion.interview_id == interview_id)))
 
 
+class ProductFeedbackRequest(BaseModel):
+    satisfaction: int = Field(ge=1, le=5)
+    voice_quality: int | None = Field(default=None, ge=1, le=5)
+    interviewer_quality: int | None = Field(default=None, ge=1, le=5)
+    problems: list[Literal["microphone", "transcription", "interviewer_audio", "questions", "other"]] = Field(default_factory=list, max_length=5)
+    suggestions: str | None = Field(default=None, max_length=2000)
+    contact_email: EmailStr | None = None
+
+
+@router.post("/{interview_id}/product-feedback", status_code=204)
+def submit_product_feedback(
+    interview_id: UUID, payload: ProductFeedbackRequest, request: Request,
+    user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
+) -> None:
+    interview = owned_interview(interview_id, user.id, db)
+    if interview.status != InterviewStatus.COMPLETED:
+        raise HTTPException(409, "Complete the interview before sharing feedback.")
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    saved = db.scalar(insert(ProductFeedback).values(
+        interview_id=interview.id, **payload.model_dump(),
+    ).on_conflict_do_nothing(index_elements=[ProductFeedback.interview_id]).returning(ProductFeedback.interview_id))
+    if saved:
+        emit_event(db, "user_feedback_submitted", request=request, interview=interview)
+    db.commit()
+
+
 @router.delete("/{interview_id}", status_code=204)
 def delete_interview(interview_id: UUID, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> None:
     interview = owned_interview(interview_id, user.id, db)
+    feedback = db.get(ProductFeedback, interview.id)
+    if feedback:
+        db.delete(feedback)
     db.delete(interview)
     db.commit()

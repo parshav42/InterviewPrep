@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, Integer, String, Text, Index
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
@@ -62,6 +62,11 @@ class Interview(Base):
     status: Mapped[InterviewStatus] = mapped_column(Enum(InterviewStatus), default=InterviewStatus.CREATED)
     overall_score: Mapped[float | None] = mapped_column(Float)
     final_feedback_json: Mapped[dict | None] = mapped_column(JSON)
+    question_limit: Mapped[int | None] = mapped_column(Integer)
+    analytics_visitor_id: Mapped[UUID | None] = mapped_column(ForeignKey("analytics_visitors.id", ondelete="SET NULL"))
+    analytics_device: Mapped[str | None] = mapped_column(String(12))
+    analytics_role: Mapped[str | None] = mapped_column(String(60))
+    analytics_actor: Mapped[str | None] = mapped_column(String(12))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -185,6 +190,32 @@ class AnalyticsEvent(Base):
     session_id: Mapped[UUID | None] = mapped_column(ForeignKey("sessions.id", ondelete="SET NULL"))
     interview_id: Mapped[UUID | None] = mapped_column(ForeignKey("interviews.id", ondelete="SET NULL"))
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    visitor_id: Mapped[UUID | None] = mapped_column(ForeignKey("analytics_visitors.id", ondelete="CASCADE"), index=True)
+    actor_kind: Mapped[str | None] = mapped_column(String(12))
+    device_category: Mapped[str | None] = mapped_column(String(12))
+    role_category: Mapped[str | None] = mapped_column(String(60))
+    duration_seconds: Mapped[int | None] = mapped_column(Integer)
+    error_category: Mapped[str | None] = mapped_column(String(40))
+    __table_args__ = (Index("ix_product_events_time", "event_timestamp", "event_name"),)
+
+
+class AnalyticsVisitor(Base):
+    __tablename__ = "analytics_visitors"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    consented_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProductFeedback(Base):
+    __tablename__ = "product_feedback"
+    interview_id: Mapped[UUID] = mapped_column(ForeignKey("interviews.id", ondelete="CASCADE"), primary_key=True)
+    satisfaction: Mapped[int] = mapped_column(Integer)
+    voice_quality: Mapped[int | None] = mapped_column(Integer)
+    interviewer_quality: Mapped[int | None] = mapped_column(Integer)
+    problems: Mapped[list[str]] = mapped_column(JSON, default=list)
+    suggestions: Mapped[str | None] = mapped_column(Text)
+    contact_email: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class AdminAuditLog(Base):

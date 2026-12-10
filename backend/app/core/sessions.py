@@ -48,7 +48,7 @@ def validate_origin(request: Request) -> None:
 
 def needs_email_verification(user: User) -> bool:
     settings = get_settings()
-    return settings.auth_require_verified_email and not user.email_verified and (
+    return not user.is_guest and settings.auth_require_verified_email and not user.email_verified and (
         settings.auth_require_existing_email_verification or not user.legacy_email_access
     )
 
@@ -88,7 +88,7 @@ def start_session(user: User, response: Response, db: Session, *, mfa_verified: 
     settings = get_settings()
     token = random_token()
     now = utcnow()
-    age = settings.auth_session_ttl_minutes * 60
+    age = settings.guest_session_days * 86400 if user.is_guest else settings.auth_session_ttl_minutes * 60
     user.last_login_at = now
     session = UserSession(
         user_id=user.id,

@@ -17,6 +17,12 @@ def current_user(auth: Annotated[AuthenticatedSession, Depends(current_session)]
     return auth.user
 
 
+def registered_user(user: Annotated[User, Depends(current_user)]) -> User:
+    if user.is_guest:
+        raise HTTPException(403, "Create an account to use this feature.")
+    return user
+
+
 def admin_user(auth: Annotated[AuthenticatedSession, Depends(current_session)]) -> User:
     if auth.user.role != UserRole.ADMIN:
         raise HTTPException(403, "Admin access required")

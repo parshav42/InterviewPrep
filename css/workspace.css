@@ -447,3 +447,6 @@ dialog::backdrop { background: #160d29aa; backdrop-filter: blur(4px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+#product-feedback-form select { width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: white; color: inherit; }
+#product-feedback-form textarea { min-height: 84px; }

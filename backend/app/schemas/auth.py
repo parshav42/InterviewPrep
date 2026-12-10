@@ -50,13 +50,14 @@ class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    email: EmailStr
+    email: EmailStr | None
     full_name: str
     role: UserRole
     is_active: bool
     email_verified: bool
     totp_enabled: bool = False
     target_role: str | None = None
+    is_guest: bool = False
 
 
 class TargetRoleUpdate(BaseModel):
@@ -68,3 +69,5 @@ class AuthResponse(BaseModel):
     user: UserResponse
     mfa_available: bool
     admin_mfa_required: bool
+    verification_required: bool = False
+    guest_max_interview_minutes: int | None = None

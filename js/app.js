@@ -1,6 +1,6 @@
-import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-19';
+import { analyticsApi, authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-20';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-23';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-24';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -55,6 +55,7 @@ function openDialog(id, title, body, actions) {
 }
 
 function openBuyPanel() {
+  if (state.user?.is_guest) return openGuestConversion();
   if (document.querySelector('#buy-panel')) return;
   const panel = openDialog('buy-panel', 'Interview credits', `
     <p class="subtle">Choose how many practice interviews you need.</p>
@@ -456,6 +457,11 @@ const interviewTypes = [
 function setup() {
   const selection = (field, values) => values.map(value => `<button type="button" class="option" data-option="${field}" data-value="${value}" aria-pressed="${state[field] === value}">${value}</button>`).join('');
   const role = state.user?.target_role;
+  const cap = state.authSession?.guest_max_interview_minutes;
+  const durations = state.user?.is_guest && cap
+    ? [...new Set([5, 10, 15, 30, 45, 60, cap])].filter(value => value <= cap).sort((a, b) => a - b)
+    : [15, 30, 45, 60];
+  if (!durations.includes(Number.parseInt(state.duration, 10))) state.duration = `${durations.includes(30) ? 30 : durations.at(-1)} min`;
   shell(practiceFrame(2, 'Set up your interview', 'Choose the format, language, difficulty, and duration.', `
     <form id="interview-setup">
       <h2>Target role</h2>
@@ -482,7 +488,7 @@ function setup() {
       </fieldset>
       <div class="form-row">
         <fieldset class="field"><legend>Difficulty</legend><div class="option-grid">${selection('difficulty', ['Beginner', 'Intermediate', 'Advanced'])}</div></fieldset>
-        <fieldset class="field"><legend>Duration</legend><div class="option-grid">${selection('duration', ['15 min', '30 min', '45 min', '60 min'])}</div></fieldset>
+        <fieldset class="field"><legend>Duration</legend><div class="option-grid">${selection('duration', durations.map(value => `${value} min`))}</div></fieldset>
       </div>
       <div class="form-actions">
         <button class="btn btn-quiet" type="button" data-view="resume">${icon('back')} Back</button>
@@ -515,6 +521,101 @@ async function showInterviewerVoice(element, interviewType) {
   }
 }
 
+async function startGuest(button) {
+  button.disabled = true;
+  const error = document.querySelector('#auth-error');
+  error.textContent = '';
+  try {
+    const session = await authApi.guest();
+    if (session.verification_required) {
+      error.textContent = 'Sign in after verifying your email.';
+      return;
+    }
+    applySession(session);
+    state.view = session.user.is_guest ? 'resume' : 'dashboard';
+    window.history.replaceState({}, '', window.location.pathname);
+    render();
+    await loadUserData();
+  } catch (failure) {
+    error.textContent = normalizeApiError(failure);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openGuestConversion() {
+  if (!state.user?.is_guest || document.querySelector('#guest-conversion')) return;
+  const dialog = openDialog('guest-conversion', 'Save your practice', `
+    <p class="subtle">Create an account to keep your resume and interview history and continue practising.</p>
+    <form id="guest-conversion-form">
+      <div class="field"><label for="convert-name">Full name</label><input id="convert-name" name="full_name" autocomplete="name" maxlength="160" required autofocus></div>
+      <div class="field"><label for="convert-email">Email</label><input id="convert-email" name="email" type="email" autocomplete="username" required></div>
+      <div class="field"><label for="convert-password">Password</label><input id="convert-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div>
+      <p class="form-error" role="alert"></p>
+    </form>`,
+  '<button class="btn btn-quiet" type="button" data-close-dialog>Maybe later</button><button class="btn btn-primary" type="submit" form="guest-conversion-form">Create account</button>');
+  const form = dialog.querySelector('form');
+  const submit = dialog.querySelector('[type="submit"]');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    const error = form.querySelector('[role="alert"]');
+    error.textContent = '';
+    try {
+      const session = await authApi.convertGuest(Object.fromEntries(new FormData(form)));
+      dialog.close();
+      applySession(session);
+      if (session.verification_required) {
+        resetUserState();
+        state.authMessage = 'Your practice is saved. Verify your email, then sign in to find it in History.';
+        render();
+      } else {
+        render();
+        showToast('Account created', 'Your practice is saved in History.');
+        loadUserData();
+      }
+    } catch (failure) {
+      error.textContent = normalizeApiError(failure);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+async function openAnalyticsPreferences() {
+  if (document.querySelector('#analytics-preferences')) return;
+  const dialog = openDialog('analytics-preferences', 'Privacy and analytics', `
+    <p class="subtle">Optional analytics help us understand which parts of interview practice work. If you allow them, we use a browser identifier to count visits and record activity, device type, broad role categories, durations, and service errors.</p>
+    <p class="subtle">Resumes, audio, transcripts, passwords, and feedback comments stay out of analytics. The app uses a separate cookie to keep your session active.</p>
+    <p id="analytics-preference-status" role="status" class="subtle">Checking your preference…</p>`,
+    '<button type="button" class="btn btn-quiet" data-close-dialog>Close</button><button type="button" class="btn btn-secondary" id="analytics-toggle" disabled></button>');
+  const status = dialog.querySelector('#analytics-preference-status');
+  const toggle = dialog.querySelector('#analytics-toggle');
+  const show = enabled => {
+    status.textContent = enabled ? 'Optional analytics are on.' : 'Optional analytics are off.';
+    toggle.textContent = enabled ? 'Disable analytics' : 'Allow analytics';
+    toggle.disabled = false;
+  };
+  let enabled;
+  try {
+    ({ enabled } = await analyticsApi.consent());
+    show(enabled);
+  } catch (error) {
+    status.textContent = normalizeApiError(error);
+    return;
+  }
+  toggle.addEventListener('click', async () => {
+    toggle.disabled = true;
+    try {
+      ({ enabled } = await analyticsApi.setConsent(!enabled));
+      show(enabled);
+    } catch (error) {
+      status.textContent = normalizeApiError(error);
+      toggle.disabled = false;
+    }
+  });
+}
+
 function auth() {
   const mode = state.authMode;
   const form = {
@@ -539,7 +640,9 @@ function auth() {
     </section>
     <section class="auth-pane">
       <form class="auth-form" id="auth-form">
-        <header><h1>${form[0]}</h1><p class="subtle">${form[1]}</p></header>
+        <header><h1>${form[0]}</h1><p class="subtle">${form[1]}</p>
+          ${mode === 'login' ? '<button class="btn btn-secondary" id="try-guest" type="button">Try as Guest</button><p class="subtle">Start practising with a free interview.</p>' : ''}
+        </header>
         ${mode === 'register' ? '<div class="field"><label for="auth-name">Full name</label><input id="auth-name" name="name" autocomplete="name" maxlength="160" required></div>' : ''}
         ${collectingEmail ? '<div class="field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" required></div>' : ''}
         ${collectingPassword ? `<div class="field"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" autocomplete="${newPassword ? 'new-password' : 'current-password'}" minlength="${newPassword ? 12 : 1}" maxlength="128" required></div>` : ''}
@@ -552,6 +655,7 @@ function auth() {
           ${mode === 'login' || mode === 'reset' ? '<button class="text-button" data-auth-mode="forgot" type="button">Forgot password?</button>' : ''}
           ${['login', 'register', 'verify'].includes(mode) ? '<button class="text-button" data-auth-mode="resend" type="button">Resend verification</button>' : ''}
         </p>
+        <p class="auth-switch"><button class="text-button" type="button" data-analytics-preferences>Privacy and analytics</button></p>
       </form>
     </section>
   </main>`, true);
@@ -563,13 +667,77 @@ function feedbackList(title, glyph, tone, entries, empty) {
     ${entries?.length ? `<ul>${entries.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : `<p class="muted">${empty}</p>`}
   </section>`;
 }
+function productFeedbackMarkup() {
+  const rating = (name, label, required = false) => `<div class="field">
+    <label for="product-${name}">${label}</label>
+    <select id="product-${name}" name="${name}" ${required ? 'required' : ''}>
+      <option value="">${required ? 'Select a rating' : 'Optional'}</option>
+      ${[1, 2, 3, 4, 5].map(value => `<option value="${value}">${value} / 5</option>`).join('')}
+    </select></div>`;
+  return `<section class="card panel">
+    <h2>How was your interview?</h2>
+    <p class="subtle">Optional. Your feedback goes to the InterviewAI team.</p>
+    <form id="product-feedback-form">
+      <div class="form-row">
+        ${rating('satisfaction', 'Overall satisfaction', true)}
+        ${rating('voice_quality', 'Voice recognition quality')}
+        ${rating('interviewer_quality', 'Interviewer quality')}
+      </div>
+      <div class="field"><label for="product-problem">Problems encountered</label>
+        <select id="product-problem" name="problem"><option value="">None or optional</option>
+          <option value="microphone">Microphone</option><option value="transcription">Transcription</option>
+          <option value="interviewer_audio">Interviewer audio</option><option value="questions">Questions</option>
+          <option value="other">Other</option></select>
+      </div>
+      <div class="field"><label for="product-suggestions">Suggestions for improvement</label>
+        <textarea id="product-suggestions" name="suggestions" rows="3" maxlength="2000"></textarea>
+      </div>
+      <div class="field"><label for="product-email">Email for follow-up (optional)</label>
+        <input id="product-email" type="email" name="contact_email" maxlength="320" autocomplete="email">
+      </div>
+      <p class="form-error" role="alert"></p>
+      <button class="btn btn-secondary" type="submit">Send feedback</button>
+    </form>
+  </section>`;
+}
+
+function bindProductFeedback(form, id) {
+  if (!form) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const submit = form.querySelector('[type="submit"]');
+    const error = form.querySelector('[role="alert"]');
+    submit.disabled = true;
+    error.textContent = '';
+    try {
+      await interviewApi.productFeedback(id, {
+        satisfaction: Number(fields.get('satisfaction')),
+        voice_quality: Number(fields.get('voice_quality')) || null,
+        interviewer_quality: Number(fields.get('interviewer_quality')) || null,
+        problems: fields.get('problem') ? [fields.get('problem')] : [],
+        suggestions: fields.get('suggestions').trim() || null,
+        contact_email: fields.get('contact_email').trim() || null,
+      });
+      if (form.isConnected) form.outerHTML = '<p role="status">Thanks for sharing your feedback.</p>';
+    } catch (failure) {
+      error.textContent = normalizeApiError(failure);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
 async function resultsFromApi() {
+  const id = state.interviewId;
   shell(`<main class="page results-page">
     ${pageHeading('Interview feedback', '', '<button class="btn btn-primary" data-view="resume">Practice again ' + icon('arrow') + '</button>')}
     <div id="result-content"><p class="card panel muted" role="status">Loading feedback…</p></div>
+    ${id && state.user?.is_guest ? '<section class="card panel"><h2>Keep your interview results</h2><p class="subtle">Save your practice to an account and continue on another device.</p><button class="btn btn-primary" type="button" data-convert-guest>Create an account</button></section>' : ''}
+    ${id ? productFeedbackMarkup() : ''}
   </main>`);
   const content = document.querySelector('#result-content');
-  const id = state.interviewId;
+  bindProductFeedback(document.querySelector('#product-feedback-form'), id);
   if (!id) {
     content.textContent = 'Choose an interview from History to view feedback.';
     return;
@@ -578,6 +746,10 @@ async function resultsFromApi() {
     const deadline = performance.now() + FEEDBACK_POLL_TIMEOUT_MS;
     const read = () => retryTransientInterviewRequest(() => requestWithTimeout(signal => interviewApi.get(id, signal)));
     let interview = await read();
+    if (interview.product_feedback_submitted) {
+      const form = content.parentElement?.querySelector('#product-feedback-form');
+      if (form) form.outerHTML = '<p role="status">Thanks for sharing your feedback.</p>';
+    }
     while (content.isConnected && interview.status === 'COMPLETED' && !interview.final_feedback_json && performance.now() < deadline) {
       content.querySelector('[role="status"]').textContent = 'Preparing your interview feedback…';
       await new Promise(resolve => setTimeout(resolve, 1800));
@@ -807,6 +979,7 @@ function beginRecordedAnswer() {
       state.useBrowserPreview = !state.useLivePreview;
       state.recordedSpeech.start(state.microphoneStream, {
         silenceMs: state.answerSilenceMs,
+        recordingLimitSeconds: state.answerRecordingLimitSeconds,
         livePreview: state.useLivePreview,
         onSpeech: () => {
           clearSilenceTimer();
@@ -1060,6 +1233,7 @@ async function initializeRealtimeInterview() {
   state.useBrowserPreview = true;
   state.recordedTranscriptionAvailable = true;
   state.answerSilenceMs = DEFAULT_ANSWER_SILENCE_MS;
+  state.answerRecordingLimitSeconds = state.user?.is_guest ? 120 : 300;
   state.textToSpeech = new BrowserTextToSpeechProvider(state.language);
   if (state.interviewerVoice) state.textToSpeech.preferServer = true;
   state.listeningAcknowledgments = new ListeningAcknowledgments(state.interviewId, state.language);
@@ -1075,6 +1249,7 @@ async function initializeRealtimeInterview() {
   state.useLivePreview = Boolean(settings?.use_live_transcription);
   state.useBrowserPreview = !state.useLivePreview;
   state.answerSilenceMs = settings?.answer_silence_ms || DEFAULT_ANSWER_SILENCE_MS;
+  state.answerRecordingLimitSeconds = settings?.answer_recording_limit_seconds || state.answerRecordingLimitSeconds;
   state.recordedTranscriptionAvailable = settings?.recorded_transcription_available !== false;
   if (!state.recordedTranscriptionAvailable) activateTextInput();
   if (settings?.welcome_text) {
@@ -1479,9 +1654,9 @@ function accountProfile() {
       <div class="profile-row"><span class="tile-icon">${icon('file')}</span><div><strong>Saved resume</strong><small>${currentResume ? escapeHtml(currentResume.original_filename) : 'No resume uploaded'}</small></div>
         ${currentResume ? `<button class="btn btn-quiet" type="button" data-resume-remove="${escapeHtml(currentResume.id)}">Remove</button>` : '<button class="btn btn-secondary" type="button" data-view="resume">Upload resume</button>'}
       </div>
-      <div class="profile-row"><span class="tile-icon">${icon('spark')}</span><div><strong>Interview credits</strong><small>${creditsText}</small></div><button class="btn btn-secondary" type="button" data-buy>View plans</button></div>
+      <div class="profile-row"><span class="tile-icon">${icon('spark')}</span><div><strong>Interview credits</strong><small>${creditsText}</small></div><button class="btn btn-secondary" type="button" data-buy>${user.is_guest ? 'Create an account' : 'View plans'}</button></div>
     </section>
-    <section class="card panel">
+    ${user.is_guest ? '' : `<section class="card panel">
       <h2>Account security</h2>
       <div class="profile-row">
         <span class="tile-icon">${icon('shield')}</span>
@@ -1493,7 +1668,8 @@ function accountProfile() {
         <div><strong>Authenticator app</strong><small>${user.totp_enabled ? 'Enabled' : state.authSession.admin_mfa_required ? 'Required for admin access' : 'Optional second step for sign-in'}</small></div>
         ${user.totp_enabled && state.authSession.admin_mfa_required ? '' : `<button class="btn btn-secondary" type="button" id="profile-mfa">${user.totp_enabled ? 'Disable authenticator' : 'Set up authenticator'}</button>`}
       </div>` : ''}
-    </section>
+    </section>`}
+    <section class="card panel"><h2>Privacy</h2><button class="btn btn-secondary" type="button" data-analytics-preferences>Privacy and analytics</button></section>
     <section class="card panel danger-zone"><div><h2>Remove practice data</h2><p class="subtle">Delete your uploaded resumes, saved jobs, interview history, and related usage logs.</p></div>
       <button class="btn btn-danger-quiet" id="profile-remove-data" type="button">Remove data</button>
     </section>
@@ -1565,6 +1741,7 @@ function showLeaveWarning(nextView) {
     '<button class="btn btn-secondary" data-close-dialog type="button" autofocus>Stay</button><button class="btn btn-danger" id="leave-interview" type="button">Leave interview</button>');
   dialog.querySelector('#leave-interview').onclick = () => {
     if (state.processingAnswer) return;
+    interviewApi.leave(state.interviewId, AbortSignal.timeout?.(2500)).catch(() => {});
     cleanupRealtimeInterview();
     window.onbeforeunload = null;
     state.view = nextView;
@@ -1666,6 +1843,9 @@ async function submitAuth(event) {
 }
 
 function bindEvents() {
+  document.querySelector('#try-guest')?.addEventListener('click', event => startGuest(event.currentTarget));
+  document.querySelectorAll('[data-convert-guest]').forEach(button => button.addEventListener('click', openGuestConversion));
+  document.querySelectorAll('[data-analytics-preferences]').forEach(button => button.addEventListener('click', openAnalyticsPreferences));
   document.querySelector('#resume-review')?.addEventListener('click', event => {
     const button = event.target.closest('[data-retry-resume-review]');
     if (button) retryResumeReview(button);
@@ -1722,6 +1902,7 @@ function bindEvents() {
       showLeaveWarning(nextView);
       return;
     }
+    if (nextView === 'setup' && state.view !== 'setup') analyticsApi.setupStarted().catch(() => {});
     state.view = nextView;
     window.onbeforeunload = null;
     render();
@@ -2034,7 +2215,7 @@ async function initializeApp() {
   await loadUserData();
 }
 
-initializeApp().catch(error => {
+initializeApp().then(() => analyticsApi.visit().catch(() => {})).catch(error => {
   console.error('Could not initialize InterviewAI', error);
   app.textContent = 'Could not open InterviewAI. Refresh the page to try again.';
 });

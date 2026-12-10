@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import current_user
+from app.api.dependencies import registered_user
 from app.core.config import get_settings
 from app.db.database import get_db
 from app.db.models.domain import Credit, PaymentOrder
@@ -71,7 +71,7 @@ def _fulfill_order(db: Session, order: PaymentOrder, payment_id: str | None) -> 
 @router.post("/create-order")
 def create_order(
     payload: CreateOrderRequest,
-    user: Annotated[User, Depends(current_user)],
+    user: Annotated[User, Depends(registered_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict:
     plan = PLANS[payload.plan]
@@ -102,7 +102,7 @@ def create_order(
 @router.post("/verify")
 def verify_payment(
     payload: VerifyPaymentRequest,
-    user: Annotated[User, Depends(current_user)],
+    user: Annotated[User, Depends(registered_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict:
     signed_payload = f"{payload.razorpay_order_id}|{payload.razorpay_payment_id}".encode()

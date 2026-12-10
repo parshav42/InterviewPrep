@@ -1,13 +1,14 @@
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_session
-from app.core.auth_rate_limit import limit_auth_attempt
+from app.core.auth_rate_limit import limit_auth_attempt, limit_guest_signup
 from app.core.config import get_settings
 from app.core.security import DUMMY_PASSWORD_HASH, hash_password, token_digest, utcnow, verify_password
 from app.core.sessions import (
@@ -15,6 +16,7 @@ from app.core.sessions import (
     revoke_user_sessions, start_session, validate_origin,
 )
 from app.db.database import get_db
+from app.db.models.domain import CreditTransaction
 from app.db.models.user import AuthActionToken, User, UserRole
 from app.schemas.auth import (
     AuthResponse, EmailRequest, LoginRequest, MFAConfirmRequest, MFADisableRequest,
@@ -22,7 +24,8 @@ from app.schemas.auth import (
 )
 from app.services.auth_email import RESET, VERIFY, active_token_user, deliver_action_email
 from app.services.auth_mfa import begin_enrollment, confirm_enrollment, consume_code
-from app.services.credit_service import ensure_credit_account
+from app.services.credit_service import INITIAL_CREDIT_INTERVIEWS, ensure_credit_account, grant_interviews
+from app.services.product_analytics import emit_event
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 Database = Annotated[Session, Depends(get_db)]
@@ -39,6 +42,8 @@ def session_response(auth: AuthenticatedSession) -> AuthResponse:
         user=auth.user, csrf_token=auth.csrf_token,
         mfa_available=bool(settings.auth_totp_encryption_key),
         admin_mfa_required=settings.auth_require_admin_mfa and auth.user.role == UserRole.ADMIN,
+        **({"verification_required": True} if needs_email_verification(auth.user) else {}),
+        **({"guest_max_interview_minutes": settings.guest_max_interview_minutes} if auth.user.is_guest else {}),
     )
 
 
@@ -49,23 +54,75 @@ def register(payload: RegisterRequest, request: Request, background_tasks: Backg
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     user_id = db.scalar(
         insert(User)
-        .values(email=email, password_hash=hash_password(payload.password), full_name=payload.full_name.strip())
+        .values(email=email, password_hash=hash_password(payload.password), full_name=payload.full_name.strip(), registered_at=utcnow())
         .on_conflict_do_nothing(index_elements=[User.email])
         .returning(User.id)
     )
     if user_id:
         ensure_credit_account(db, user_id)
+        emit_event(db, "user_registered", request=request, user=db.get(User, user_id))
         background_tasks.add_task(deliver_action_email, email, VERIFY)
     db.commit()
     return {"message": REGISTER_MESSAGE}
 
 
-@router.post("/login", response_model=AuthResponse, dependencies=[PublicAuthOrigin])
+@router.post("/guest", status_code=201, response_model=AuthResponse, response_model_exclude_unset=True, dependencies=[PublicAuthOrigin])
+def create_guest(request: Request, response: Response, db: Database) -> AuthResponse:
+    try:
+        existing = read_session(request, db, enforce_email=False)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
+    else:
+        return session_response(existing)
+    limit_guest_signup(db, request)
+    guest = User(full_name="Guest", is_guest=True, guest_created_at=utcnow())
+    db.add(guest)
+    db.flush()
+    ensure_credit_account(db, guest.id, allocation=get_settings().guest_free_interviews)
+    emit_event(db, "guest_session_created", request=request, user=guest)
+    return session_response(start_session(guest, response, db))
+
+
+@router.post("/guest/convert", response_model=AuthResponse, response_model_exclude_unset=True)
+def convert_guest(
+    payload: RegisterRequest, request: Request, response: Response, background_tasks: BackgroundTasks,
+    auth: CurrentSession, db: Database,
+) -> AuthResponse:
+    if not auth.user.is_guest:
+        raise HTTPException(409, "This session already has an account.")
+    email = payload.email.lower()
+    limit_auth_attempt(db, request, "register", email)
+    password_hash = hash_password(payload.password)
+    try:
+        changed = db.execute(update(User).where(User.id == auth.user.id, User.is_guest.is_(True)).values(
+            email=email, password_hash=password_hash, full_name=payload.full_name, is_guest=False, registered_at=utcnow(),
+        ))
+        if not changed.rowcount:
+            raise HTTPException(409, "This session already has an account.")
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "An account already uses this email address.")
+    user = auth.user
+    db.refresh(user)
+    allocation = db.scalar(select(func.sum(CreditTransaction.amount_minutes)).where(
+        CreditTransaction.user_id == user.id, CreditTransaction.transaction_type == "GRANT",
+    )) or 0
+    if allocation < INITIAL_CREDIT_INTERVIEWS:
+        grant_interviews(db, user.id, INITIAL_CREDIT_INTERVIEWS - allocation, "guest_conversion", tx_type="GRANT")
+    revoke_user_sessions(db, user)
+    emit_event(db, "user_registered", request=request, user=user, metadata={"converted_guest": True})
+    background_tasks.add_task(deliver_action_email, email, VERIFY)
+    return session_response(start_session(user, response, db))
+
+
+@router.post("/login", response_model=AuthResponse, response_model_exclude_unset=True, dependencies=[PublicAuthOrigin])
 def login(payload: LoginRequest, request: Request, response: Response, db: Database) -> AuthResponse:
     email = payload.email.lower()
     limit_auth_attempt(db, request, "login", email)
     user = db.scalar(select(User).where(User.email == email).with_for_update())
-    valid_password = verify_password(payload.password, user.password_hash if user else DUMMY_PASSWORD_HASH)
+    valid_password = verify_password(payload.password, (user.password_hash if user else None) or DUMMY_PASSWORD_HASH)
     if not valid_password or not user or not user.is_active:
         raise HTTPException(401, LOGIN_ERROR)
     if needs_email_verification(user):
@@ -78,7 +135,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Datab
     return session_response(start_session(user, response, db, mfa_verified=user.totp_enabled))
 
 
-@router.get("/session", response_model=AuthResponse)
+@router.get("/session", response_model=AuthResponse, response_model_exclude_unset=True)
 def session(auth: CurrentSession) -> AuthResponse:
     return session_response(auth)
 
@@ -159,6 +216,8 @@ def reset_password(payload: PasswordResetRequest, request: Request, response: Re
 
 
 def lock_mfa_user(auth: AuthenticatedSession, request: Request, db: Session) -> User:
+    if auth.user.is_guest:
+        raise HTTPException(403, "Create an account to use this feature.")
     limit_auth_attempt(db, request, "mfa", str(auth.user.id))
     db.scalar(select(User).where(User.id == auth.user.id).with_for_update().execution_options(populate_existing=True))
     return read_session(request, db).user
@@ -176,7 +235,7 @@ def setup_mfa(payload: ReauthenticateRequest, request: Request, auth: CurrentSes
     return {"secret": secret}
 
 
-@router.post("/mfa/confirm", response_model=AuthResponse)
+@router.post("/mfa/confirm", response_model=AuthResponse, response_model_exclude_unset=True)
 def confirm_mfa(payload: MFAConfirmRequest, request: Request, response: Response, auth: CurrentSession, db: Database) -> AuthResponse:
     user = lock_mfa_user(auth, request, db)
     confirm_enrollment(user, payload.code)
@@ -184,7 +243,7 @@ def confirm_mfa(payload: MFAConfirmRequest, request: Request, response: Response
     return session_response(start_session(user, response, db, mfa_verified=True))
 
 
-@router.post("/mfa/disable", response_model=AuthResponse)
+@router.post("/mfa/disable", response_model=AuthResponse, response_model_exclude_unset=True)
 def disable_mfa(payload: MFADisableRequest, request: Request, response: Response, auth: CurrentSession, db: Database) -> AuthResponse:
     user = lock_mfa_user(auth, request, db)
     if get_settings().auth_require_admin_mfa and user.role == UserRole.ADMIN:

@@ -88,6 +88,39 @@ The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override 
 
 Set `GROQ_TRANSCRIPTION_MODEL=whisper-large-v3-turbo` to compare the alternative on the same recordings. `VOICE_ANSWER_SILENCE_MS` sets the initial pause threshold from 1500 to 2000 milliseconds and defaults to 1850. The browser gives longer turns and candidates who resume after a pause extra time. `GROQ_TRANSCRIPTION_TIMEOUT_SECONDS` defaults to eight seconds per attempt for shorter clips and increases with recording length. Voice diagnostics include `voice_transcription` for the request and decode path and `whisper_request` for each upstream attempt. [Groq speech-to-text options](https://console.groq.com/docs/speech-to-text#using-the-api)
 
+## Guest mode and product analytics
+
+Apply the `guest_product_analytics` migration before serving the matching API and frontend. From the `backend/` directory, with `DATABASE_URL` pointing to the intended database, run `python -m alembic upgrade head`. The Docker startup script runs this command automatically. Back up the database first. The migration preserves existing accounts and interviews, allows guest identities with no mail or password, and adds consent, event, and product-feedback fields.
+
+On Render, set any overrides in **interviewai-backend → Environment** and release the backend and frontend together. Use the same HTTPS cookie and CORS setup as registered sessions. Keep forwarded client addresses restricted to trusted proxies so per-address limits see the intended client address. No extra service or analytics vendor is required.
+
+| Setting | Default | Purpose |
+| --- | ---: | --- |
+| `GUEST_FREE_INTERVIEWS` | 1 | Credits assigned when a guest is created |
+| `GUEST_SESSION_DAYS` | 7 | Lifetime of the guest's browser session |
+| `GUEST_SIGNUPS_PER_IP_PER_DAY` | 5 | Daily signup ceiling per address |
+| `GUEST_SIGNUPS_PER_DAY` | 100 | Site-wide daily guest signup ceiling |
+| `GUEST_MAX_INTERVIEW_MINUTES` | 15 | Maximum configured guest interview duration |
+| `GUEST_MAX_INTERVIEW_QUESTIONS` | 6 | Maximum guest question count |
+| `ANALYTICS_COOKIE_DAYS` | 180 | Lifetime of the separate analytics browser cookie |
+
+The same credit transaction protects each interview start, including concurrent requests. Guest controls also limit resume uploads and review retries, interview drafts, speech uploads and previews, and playback requests. Guest voice requests require owned interview content and individual spoken answers can be up to two minutes. A converted account keeps the same practice records and receives the regular starting allocation with guest credits counted toward it. Existing email verification rules apply when the guest becomes a registered user.
+
+The app collects product activity after the browser opts in through **Privacy and analytics**. Withdrawal removes the browser's tracked events and disables further collection with that identifier. Product events record timestamps, a random browser identifier, coarse device and role categories, durations, and controlled errors. The admin report uses opted-in activity for visits, active users, interview outcomes, and guest conversion. Account counts, submitted ratings, and provider usage are operational totals. A resumable interview can be recorded as a departure, and the abandonment metric counts uncompleted departures or expired sessions as of the selected range. A later completion changes the rate in ranges that include that completion.
+
+The existing admin dashboard at `/admin` includes date filters using UTC, CSV export of aggregate metrics, and a separate, protected view of optional feedback comments and contact addresses. Voice failure rates describe final server speech requests. Provider usage and cost estimates use recorded provider operations and available rate settings. Set `LLM_INPUT_COST_PER_1M`, `LLM_OUTPUT_COST_PER_1M`, `STT_COST_PER_AUDIO_MINUTE`, and `TTS_COST_PER_1000_CHARACTERS` in USD for the providers you use. Provider invoices may include retries or usage that these estimates do not capture.
+
+Before rollout, locally try the guest flow with optional analytics off and on. Upload a resume, complete a practice interview, confirm a second start needs an account, and convert the guest. Verify the interview is still in History after signing back in. Sign in as an administrator, apply a date filter, and check the CSV for aggregate values. The backend and browser suites cover these flows.
+
+### Files changed for guest mode and product analytics
+
+- Browser workspace — `index.html`, `css/workspace.css`, `js/api.js`, `js/app.js`, `js/voice.js`.
+- Admin interface — `admin.html`, `admin.js`, `css/styles.css`, `backend/app/api/admin.py`.
+- API — `backend/app/api/analytics.py`, `auth.py`, `dependencies.py`, `interviews.py`, `jobs.py`, `payments.py`, `resumes.py`, `users.py`, and `voice.py` in the same directory.
+- Configuration and data — `backend/.env.example`, `backend/app/core/auth_rate_limit.py`, `config.py`, `sessions.py`, `backend/app/db/models/domain.py`, `user.py`, `backend/app/schemas/auth.py`, `domain.py`, and `backend/migrations/versions/guest_product_analytics.py`.
+- Services — `backend/app/services/credit_service.py`, `product_analytics.py`, `product_reports.py`, and `voice_service.py`.
+- Verification and documentation — `backend/tests/test_analytics.py`, `backend/tests/test_guest_product.py`, `e2e/interview.spec.js`, `README.md`, and `DEPLOYMENT.md`.
+
 ## Commands
 
 ```bash

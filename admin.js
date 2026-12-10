@@ -1,4 +1,4 @@
-import { api, apiResponse, authApi, getSessionMarker, normalizeApiError } from './js/api.js?v=workspace-12';
+import { api, apiResponse, authApi, getSessionMarker, normalizeApiError } from './js/api.js?v=workspace-20';
 
 const REFRESH_INTERVAL_MS = 15000;
 let refreshTimer;
@@ -208,12 +208,85 @@ function renderDashboard(dashboard, users, userTotal) {
   document.querySelector('#interviews').innerHTML = interviews.length ? interviews.map(interview => `<tr><td class="role">${escapeHtml(interview.id)}</td><td class="muted">${escapeHtml(interview.user_id)}</td><td class="muted">${formatDate(interview.created_at)}</td><td><span class="status">${escapeHtml(interview.status)}</span></td><td>${interview.score == null ? '—' : escapeHtml(interview.score)}</td></tr>`).join('') : emptyRow(5, 'No interviews yet.');
 }
 
+const productForm = document.querySelector('#product-filter');
+const isoDay = date => date.toISOString().slice(0, 10);
+productForm.elements.end.value = isoDay(new Date());
+productForm.elements.start.value = isoDay(new Date(Date.now() - 29 * 86400000));
+let productController;
+
+function productQuery() {
+  return new URLSearchParams(new FormData(productForm)).toString();
+}
+
+async function loadProduct() {
+  productController?.abort();
+  const controller = productController = new AbortController();
+  const { signal } = controller;
+  const status = document.querySelector('#product-error');
+  const query = productQuery();
+  status.textContent = 'Loading product analytics…';
+  try {
+    const [report, feedback] = await Promise.all([
+      get(`/api/admin/product-analytics?${query}`, signal),
+      get(`/api/admin/product-feedback?${query}`, signal),
+    ]);
+    if (signal.aborted) return;
+    renderProduct(report, feedback);
+    status.textContent = report.cost_rates_configured ? 'Estimates use the configured provider rates.' : 'Set provider rates to estimate operating costs.';
+  } catch (error) {
+    if (!signal.aborted) status.textContent = normalizeApiError(error);
+  }
+}
+
+function renderProduct(report, feedback) {
+  const metrics = report.metrics;
+  const rate = value => value == null ? '—' : `${value}%`;
+  const metricRows = [
+    ['Total visits', metrics.total_visits], ['Unique visitors', metrics.unique_visitors],
+    ['Daily active users', metrics.daily_active_users], ['Weekly active users', metrics.weekly_active_users],
+    ['Monthly active users', metrics.monthly_active_users], ['Guest accounts', metrics.guest_accounts],
+    ['Registered accounts', metrics.registered_accounts], ['New registrations', metrics.new_registrations],
+    ['Guest sessions created (opt-in)', metrics.guest_sessions_created], ['Guest conversion', rate(metrics.guest_conversion_rate)],
+    ['Interviews started', metrics.interviews_started], ['Interviews completed', metrics.interviews_completed],
+    ['Interviews abandoned', metrics.interviews_abandoned], ['Abandonment rate', rate(metrics.abandonment_rate)],
+    ['Average interview duration', metrics.average_interview_seconds == null ? '—' : `${(metrics.average_interview_seconds / 60).toFixed(1)} min`],
+    ['STT failure rate', rate(metrics.stt_failure_rate)], ['TTS failure rate', rate(metrics.tts_failure_rate)],
+    ['Feedback generation success', rate(metrics.feedback_success_rate)],
+    ['Average satisfaction', metrics.average_satisfaction == null ? '—' : `${metrics.average_satisfaction} / 5`],
+    ['Feedback responses', metrics.satisfaction_responses],
+    ['Average voice quality', metrics.average_voice_quality == null ? '—' : `${metrics.average_voice_quality} / 5`],
+    ['Average interviewer quality', metrics.average_interviewer_quality == null ? '—' : `${metrics.average_interviewer_quality} / 5`],
+    ['Satisfaction distribution', Object.entries(report.satisfaction_distribution).map(([rating, count]) => `${rating}★ ${count}`).join(' · ')],
+  ];
+  document.querySelector('#product-metrics').innerHTML = metricRows.map(([label, value]) => (
+    `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`
+  )).join('');
+  document.querySelector('#product-roles').innerHTML = report.roles.map(row => (
+    `<tr><td>${escapeHtml(row.role)}</td><td>${escapeHtml(row.starts)}</td></tr>`
+  )).join('') || emptyRow(2, 'No interview starts in this range.');
+  document.querySelector('#product-usage').innerHTML = report.daily_usage.map(row => (
+    `<tr><td>${escapeHtml(row.date)}</td><td>${escapeHtml(row.requests)}</td><td>${escapeHtml(row.failures)}</td><td>${report.cost_rates_configured ? Number(row.estimated_cost_usd).toFixed(4) : '—'}</td></tr>`
+  )).join('') || emptyRow(4, 'No provider usage in this range.');
+  document.querySelector('#product-feedback').innerHTML = feedback.map(item => (
+    `<tr><td>${formatDate(item.created_at)}</td><td>${escapeHtml(item.satisfaction)}</td><td>${escapeHtml(item.voice_quality ?? '—')}</td><td>${escapeHtml(item.interviewer_quality ?? '—')}</td><td>${escapeHtml(item.problems.join(', ') || '—')}</td><td>${escapeHtml(item.suggestions || '—')}</td><td>${escapeHtml(item.contact_email || '—')}</td></tr>`
+  )).join('') || emptyRow(7, 'No feedback in this range.');
+}
+
+productForm.addEventListener('submit', event => {
+  event.preventDefault();
+  loadProduct();
+});
+document.querySelector('#product-export').addEventListener('click', () => {
+  if (productForm.reportValidity()) downloadFile(`/api/admin/product-analytics.csv?${productQuery()}`, 'interviewai-product-analytics.csv');
+});
+
 function startRefresh() { clearInterval(refreshTimer); refreshTimer = setInterval(load, REFRESH_INTERVAL_MS); }
 function stopRefresh() {
   clearInterval(refreshTimer);
   refreshTimer = undefined;
   requestSequence += 1;
   activeController?.abort();
+  productController?.abort();
   activeController = null;
   activeRequest = null;
 }
@@ -232,7 +305,7 @@ async function openAdminSession(session) {
   }
   showDashboard();
   startRefresh();
-  await load();
+  await Promise.all([load(), loadProduct()]);
 }
 
 document.querySelector('#admin-login-form').addEventListener('submit', async event => {
@@ -265,7 +338,7 @@ document.querySelector('#admin-login-form').addEventListener('submit', async eve
   }
 });
 
-document.querySelector('#refresh').addEventListener('click', load);
+document.querySelector('#refresh').addEventListener('click', () => Promise.all([load(), loadProduct()]));
 document.querySelector('#admin-logout').addEventListener('click', async () => {
   try {
     await authApi.logout();

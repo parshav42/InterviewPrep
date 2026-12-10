@@ -118,6 +118,15 @@ class Settings(BaseSettings):
     elevenlabs_timeout_seconds: float = Field(default=3, ge=0.1, le=15)
     audio_retention_days: int = 7
     max_interview_questions: int = 10
+    guest_free_interviews: int = Field(default=1, ge=1, le=5)
+    guest_session_days: int = Field(default=7, ge=1, le=30)
+    guest_signups_per_ip_per_day: int = Field(default=5, ge=1)
+    guest_signups_per_day: int = Field(default=100, ge=1)
+    guest_max_interview_minutes: int = Field(default=15, ge=5, le=120)
+    guest_max_interview_questions: int = Field(default=6, ge=1, le=10)
+    analytics_cookie_days: int = Field(default=180, ge=1, le=395)
+    stt_cost_per_audio_minute: float = Field(default=0, ge=0)
+    tts_cost_per_1000_characters: float = Field(default=0, ge=0)
     interview_followup_timeout_seconds: float = Field(default=1.7, ge=0.1, le=5)
     interview_feedback_timeout_seconds: float = Field(default=20, ge=0.1, le=120)
     razorpay_key_id: str = ""

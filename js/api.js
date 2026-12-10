@@ -112,6 +112,8 @@ function authPost(action, payload) {
 
 export const authApi = {
   register: payload => authPost('register', payload),
+  guest: async () => saveSession(await authPost('guest')),
+  convertGuest: async payload => saveSession(await authPost('guest/convert', payload)),
   login: async payload => saveSession(await authPost('login', payload)),
   session: async () => saveSession(await api('/api/auth/session')),
   logout: async () => { await authPost('logout'); clearSession(); },
@@ -154,7 +156,16 @@ export const interviewApi = {
   currentQuestion: (id, signal) => api(`/api/interviews/${id}/questions/current`, { signal }),
   answer: (id, payload, signal) => api(`/api/interviews/${id}/answer`, { method: 'POST', body: JSON.stringify(payload), signal }),
   end: (id, signal) => api(`/api/interviews/${id}/end`, { method: 'POST', signal }),
+  leave: (id, signal) => api(`/api/interviews/${id}/end?abandon=true`, { method: 'POST', signal }),
   get: (id, signal) => api(`/api/interviews/${id}`, { signal }),
   history: () => api('/api/interviews'),
-  feedback: (id, signal) => api(`/api/interviews/${id}/feedback`, { signal })
+  feedback: (id, signal) => api(`/api/interviews/${id}/feedback`, { signal }),
+  productFeedback: (id, payload) => api(`/api/interviews/${id}/product-feedback`, { method: 'POST', body: JSON.stringify(payload) }),
+};
+
+export const analyticsApi = {
+  consent: () => api('/api/analytics/consent'),
+  setConsent: enabled => api('/api/analytics/consent', { method: 'POST', body: JSON.stringify({ enabled }) }),
+  visit: () => api('/api/analytics/visit', { method: 'POST' }),
+  setupStarted: () => api('/api/analytics/events', { method: 'POST', body: JSON.stringify({ event_name: 'interview_setup_started' }) }),
 };

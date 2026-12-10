@@ -483,6 +483,14 @@ test('admin sign-in, refresh, logout, and sign-in again', async ({ page, request
   await page.getByLabel('Password').fill(password);
   await page.getByLabel('Password').press('Enter');
   await expect(page.locator('#metrics')).toContainText('Total users');
+  await expect(page.locator('#product-metrics')).toContainText('Unique visitors');
+  const filtering = page.waitForResponse(response => response.url().includes('/api/admin/product-analytics?') && response.ok());
+  await page.getByRole('button', { name: 'Apply date filter' }).click();
+  expect(new URL((await filtering).url()).searchParams.has('start')).toBe(true);
+  const exportDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export analytics CSV' }).click();
+  expect((await exportDownload).suggestedFilename()).toBe('interviewai-product-analytics.csv');
+
   await page.getByRole('button', { name: 'View profile' }).first().click();
   await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
   const sessionCookie = (await page.context().cookies()).find(cookie => cookie.name === 'interviewai_session');
@@ -545,4 +553,69 @@ test('simulated checkout verifies payment and refreshes interview credits', asyn
   await expect(credits).toHaveText('6 credits');
   expect(scriptLoads).toBe(1);
   await expect(page.getByText('Payment successful. Credits added.')).toBeVisible();
+});
+
+test('guest can practise, leave optional feedback, and keep history when creating an account', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = constraints => constraints.audio
+      ? Promise.reject(new DOMException('Denied for test', 'NotAllowedError'))
+      : original(constraints);
+    window.speechSynthesis.speak = utterance => setTimeout(() => { utterance.onstart?.(); utterance.onend?.(); }, 10);
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Privacy and analytics' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Optional analytics are off.');
+  await page.getByRole('button', { name: 'Allow analytics' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Optional analytics are on.');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+  const guestResponse = page.waitForResponse(res => res.url().endsWith('/api/auth/guest'));
+  await page.getByRole('button', { name: 'Try as Guest' }).click();
+  const { user: guest } = await (await guestResponse).json();
+  expect(guest.is_guest).toBe(true);
+  expect(guest.email).toBeNull();
+  const cookie = (await page.context().cookies()).find(item => item.name === 'interviewai_session');
+  expect(cookie.httpOnly).toBe(true);
+
+  await page.locator('#resume-input').setInputFiles({ name: 'resume.pdf', mimeType: 'application/pdf', buffer: pdfFixture() });
+  await page.getByRole('button', { name: /Continue to job setup/ }).click();
+  await page.getByRole('button', { name: 'Set role', exact: true }).click();
+  await page.getByLabel('Job title').fill('Backend Engineer');
+  await page.getByRole('button', { name: 'Save role' }).click();
+  await page.getByRole('button', { name: 'Start interview' }).click();
+  await page.getByLabel('Type your response').fill('I worked on a project that helped my team process releases.');
+  await page.locator('#manual-answer-submit').click();
+  await expect(page.locator('.question-count')).toHaveText('Question 2');
+
+  await page.reload();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume interview' }).click();
+  await expect(page.locator('.question-count')).toHaveText('Question 2');
+  await page.getByRole('button', { name: 'End interview', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'End interview' }).click();
+  await expect(page.locator('.results-hero h2')).toHaveText('Interview complete');
+  await expect(page.getByRole('heading', { name: 'Keep your interview results' })).toBeVisible();
+  await page.getByLabel('Overall satisfaction').selectOption('5');
+  await page.getByLabel('Voice recognition quality').selectOption('4');
+  await page.getByLabel('Interviewer quality').selectOption('5');
+  await page.getByLabel('Suggestions for improvement').fill('Allow more time for practical examples.');
+  await page.getByRole('button', { name: 'Send feedback' }).click();
+  await expect(page.getByText('Thanks for sharing your feedback.')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('Full name').fill('Converted Candidate');
+  await form.getByLabel('Email').fill(`guest-convert-${Date.now()}@example.com`);
+  await form.getByLabel('Password').fill(password);
+  const converted = page.waitForResponse(res => res.url().endsWith('/api/auth/guest/convert') && res.ok());
+  await form.getByRole('button', { name: 'Create account' }).click();
+  const { user } = await (await converted).json();
+  expect(user.id).toBe(guest.id);
+  expect(user.is_guest).toBe(false);
+  await expect(page.getByRole('heading', { name: 'Keep your interview results' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'View feedback' }).click();
+  await expect(page.locator('.results-hero h2')).toHaveText('Interview complete');
+  await expect(page.getByText('Thanks for sharing your feedback.')).toBeVisible();
 });

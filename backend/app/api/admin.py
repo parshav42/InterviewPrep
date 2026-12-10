@@ -1,6 +1,6 @@
 import io
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
@@ -12,11 +12,51 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import admin_user
 from app.db.database import get_db
-from app.db.models.domain import AdminAuditLog, AIUsage, AnalyticsEvent, Interview, InterviewMedia, Job, Resume
+from app.db.models.domain import AdminAuditLog, AIUsage, AnalyticsEvent, Interview, InterviewMedia, Job, ProductFeedback, Resume
 from app.db.models.user import User
 from app.services.storage_service import PrivateStorage
+from app.services.product_reports import product_report, report_csv, utc_midnight
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+def product_dates(start: date | None = None, end: date | None = None) -> tuple[date, date]:
+    end_day = end or datetime.now(timezone.utc).date()
+    start_day = start or end_day - timedelta(days=29)
+    if not timedelta(0) <= end_day - start_day <= timedelta(days=365) or end_day >= date.max:
+        raise HTTPException(422, "Choose a date range of up to 366 days.")
+    return start_day, end_day
+
+
+ProductDates = Annotated[tuple[date, date], Depends(product_dates)]
+
+
+@router.get("/product-analytics", dependencies=[Depends(admin_user)])
+def product_analytics(dates: ProductDates, db: Annotated[Session, Depends(get_db)]) -> dict:
+    return product_report(db, *dates)
+
+
+@router.get("/product-analytics.csv", dependencies=[Depends(admin_user)])
+def product_analytics_csv(dates: ProductDates, db: Annotated[Session, Depends(get_db)]) -> Response:
+    return Response(
+        report_csv(product_report(db, *dates)), media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="interviewai-product-analytics.csv"'},
+    )
+
+
+@router.get("/product-feedback", dependencies=[Depends(admin_user)])
+def recent_product_feedback(dates: ProductDates, db: Annotated[Session, Depends(get_db)]) -> list[dict]:
+    start, end = dates
+    rows = db.scalars(select(ProductFeedback).where(
+        ProductFeedback.created_at >= utc_midnight(start),
+        ProductFeedback.created_at < utc_midnight(end + timedelta(days=1)),
+    ).order_by(ProductFeedback.created_at.desc()).limit(50))
+    return [
+        {"created_at": row.created_at, "satisfaction": row.satisfaction, "voice_quality": row.voice_quality,
+         "interviewer_quality": row.interviewer_quality, "problems": row.problems, "suggestions": row.suggestions,
+         "contact_email": row.contact_email}
+        for row in rows
+    ]
 
 
 def initials_for(name: str | None, email: str | None) -> str:

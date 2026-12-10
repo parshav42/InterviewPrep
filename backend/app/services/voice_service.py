@@ -196,6 +196,7 @@ class GroqTranscriptionProvider:
         self.model = settings.groq_transcription_model
         self.timeout = settings.groq_transcription_timeout_seconds
         self.client = client
+        self.request_attempts: list[dict] = []
 
     def health(self) -> dict:
         return {
@@ -284,12 +285,14 @@ class GroqTranscriptionProvider:
             except ValueError:
                 error = WhisperUnavailable("invalid_response")
             finally:
-                logger.info("whisper_request %s", json.dumps({
+                diagnostics = {
                     "provider": "groq", "model": self.model, "language": options["language"],
                     "upload_format": audio_file[2], "upload_bytes": len(audio_file[1]),
                     "status": status, "retry_count": attempt, "latency_ms": round((perf_counter() - started) * 1000),
                     "error_category": error.category if error else None,
-                }))
+                }
+                self.request_attempts.append(diagnostics)
+                logger.info("whisper_request %s", json.dumps(diagnostics))
             if not retryable or attempt:
                 raise error
             await asyncio.sleep(delay)

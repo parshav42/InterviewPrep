@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import current_user
+from app.api.dependencies import current_user, registered_user
 from app.db.database import get_db
 from app.db.models.domain import Job
 from app.db.models.user import User
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 
 @router.post("", response_model=JobResponse, status_code=201)
-async def create_job(payload: JobCreate, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> Job:
+async def create_job(payload: JobCreate, user: Annotated[User, Depends(registered_user)], db: Annotated[Session, Depends(get_db)]) -> Job:
     title = payload.title.strip()
     if not title:
         raise HTTPException(status_code=422, detail="Job title is required")

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import current_user
 from app.db.database import get_db
 from app.db.models.user import User
-from app.db.models.domain import AdminAuditLog, AIUsage, AnalyticsEvent, Answer, Credit, CreditTransaction, Feedback, Interview, InterviewMedia, InterviewQuestion, Job, PaymentOrder, Resume
+from app.db.models.domain import AdminAuditLog, AIUsage, AnalyticsEvent, Answer, Credit, CreditTransaction, Feedback, Interview, InterviewMedia, InterviewQuestion, Job, PaymentOrder, ProductFeedback, Resume
 from app.schemas.auth import TargetRoleUpdate, UserResponse
 from app.services.storage_service import PrivateStorage
 
@@ -82,6 +82,7 @@ def remove_practice_data(user: User, db: Session) -> dict[str, int]:
         db.query(Feedback).filter(Feedback.answer_id.in_(answer_ids)).delete(synchronize_session=False)
     db.query(Answer).filter(Answer.user_id == user.id).delete(synchronize_session=False)
     if interview_ids:
+        db.execute(delete(ProductFeedback).where(ProductFeedback.interview_id.in_(interview_ids)))
         db.query(InterviewQuestion).filter(InterviewQuestion.interview_id.in_(interview_ids)).delete(synchronize_session=False)
     db.execute(delete(AnalyticsEvent).where(AnalyticsEvent.user_id == user.id))
     db.execute(delete(AIUsage).where(AIUsage.user_id == user.id))

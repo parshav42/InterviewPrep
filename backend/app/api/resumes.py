@@ -6,13 +6,14 @@ from typing import Annotated
 from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
 from app.core.config import get_settings
+from app.core.auth_rate_limit import limit_guest_action
 from app.db.database import SessionLocal, get_db
 from app.db.models.domain import Resume
 from app.db.models.user import User
@@ -23,6 +24,7 @@ from app.services.llm.qwen_provider import LLMProviderError
 from app.services.resume_service import basic_resume_suggestions, extract_resume_text, parse_profile
 from app.services.storage_service import PrivateStorage
 from app.services.usage_service import record_ai_usage
+from app.services.product_analytics import emit_event
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 logger = logging.getLogger(__name__)
@@ -103,13 +105,14 @@ def save_resume_analysis(
 
 @router.post("/upload", response_model=ResumeDetail, status_code=status.HTTP_201_CREATED)
 def upload_resume(
-    file: UploadFile, background_tasks: BackgroundTasks,
+    file: UploadFile, request: Request, background_tasks: BackgroundTasks,
     user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
 ) -> ResumeDetail:
     filename = file.filename or "resume"
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED or file.content_type not in (ALLOWED[suffix], "application/octet-stream"):
         raise HTTPException(status_code=415, detail="Only PDF and DOCX resumes are accepted")
+    limit_guest_action(db, user, "resume_review", 3)
     max_bytes = get_settings().max_resume_size_bytes
     content = file.file.read(max_bytes + 1)
     if len(content) > max_bytes:
@@ -134,6 +137,7 @@ def upload_resume(
     try:
         storage.put(key, content)
         db.add(resume)
+        emit_event(db, "resume_uploaded", request=request, user=user)
         db.commit()
     except Exception:
         db.rollback()
@@ -168,6 +172,7 @@ def retry_resume_review(
     resume_id: UUID, background_tasks: BackgroundTasks,
     user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
 ) -> ResumeResponse:
+    limit_guest_action(db, user, "resume_review", 3)
     # Acquire the row for the claim on both PostgreSQL and SQLite.
     resume = db.scalar(
         update(Resume)

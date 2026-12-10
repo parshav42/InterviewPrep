@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import subprocess
+from datetime import timedelta
 from threading import BoundedSemaphore
 from time import perf_counter
 from typing import Annotated, Literal, get_args
@@ -14,15 +15,19 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
 from app.core.config import DEFAULT_INTERVIEWER_NAME, InterviewerVoice, InterviewLanguage, get_settings
+from app.core.auth_rate_limit import limit_guest_action
+from app.core.security import as_utc, utcnow
 from app.core.sessions import read_session, validate_origin
 from app.db.database import SessionLocal, get_db
-from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus, Job, Resume
+from app.db.models.domain import AIUsage, Interview, InterviewQuestion, InterviewStatus, Job, Resume
 from app.db.models.user import User
 from app.services.interview_questions import INTERVIEW_CLOSINGS
+from app.services.product_analytics import emit_event
 from app.services.voice_service import (
     AUDIO_FORMATS,
     INTERVIEW_VOICES,
@@ -46,6 +51,7 @@ logger = logging.getLogger(__name__)
 live_transcription_slots = BoundedSemaphore(2)
 WelcomePeriod = Literal["morning", "afternoon", "evening"]
 LISTENING_ACKNOWLEDGMENTS = {"en": {"Mm-hmm.", "Okay."}, "hi": {"हम्म।", "ठीक है।"}}
+GUEST_RECORDING_SECONDS = 120
 
 
 def welcome_message(period: WelcomePeriod, interviewer_voice: InterviewerVoice | None, language: InterviewLanguage) -> str:
@@ -77,6 +83,7 @@ class VoiceSettingsResponse(BaseModel):
     use_live_transcription: bool
     recorded_transcription_available: bool
     answer_silence_ms: int
+    answer_recording_limit_seconds: int
     interviewer_voices: list[InterviewerVoiceOption] | None = None
     welcome_text: str | None = None
 
@@ -95,6 +102,7 @@ def voice_settings(
         use_live_transcription=model_dir.is_dir(),
         recorded_transcription_available=GroqTranscriptionProvider(settings).available,
         answer_silence_ms=settings.voice_answer_silence_ms,
+        answer_recording_limit_seconds=GUEST_RECORDING_SECONDS if user.is_guest else MAX_AUDIO_SECONDS,
     )
     if period:
         response.welcome_text = welcome_message(period, interviewer_voice, language)
@@ -184,6 +192,41 @@ def interview_transcription_context(
     return language, transcription_prompt(language, tuple(context))
 
 
+def record_voice_outcome(
+    request: Request, user_id: UUID, interview_id: UUID | None, stage: str, status: int,
+    error: str | None, attempts: list[dict],
+) -> None:
+    try:
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            if not user:
+                return
+            interview = db.scalar(select(Interview).where(
+                Interview.id == interview_id, Interview.user_id == user.id,
+            )) if interview_id else None
+            if status not in (403, 404, 499) and not (status == 429 and not attempts):
+                event = "transcription" if stage == "stt" else "tts"
+                emit_event(db, f"{event}_{'succeeded' if status == 200 else 'failed'}",
+                           request=request, user=user, interview=interview, error=error)
+            for item in attempts:
+                db.add(AIUsage(user_id=user.id, interview_id=interview.id if interview else None,
+                               request_type=stage, **item))
+            db.commit()
+    except SQLAlchemyError:
+        logger.exception("Voice metrics could not be recorded")
+
+
+def check_guest_recording(db: Session, user: User, interview_id: UUID | None) -> None:
+    if not user.is_guest:
+        return
+    interview = db.scalar(select(Interview).where(
+        Interview.id == interview_id, Interview.user_id == user.id, Interview.status == InterviewStatus.IN_PROGRESS,
+    ))
+    if not interview or not interview.started_at or utcnow() >= as_utc(interview.started_at) + timedelta(minutes=interview.duration_target_minutes):
+        raise HTTPException(403, "Start an active interview before transcribing an answer.")
+    limit_guest_action(db, user, "transcription", 24 * get_settings().guest_free_interviews)
+
+
 @router.post("/transcribe")
 async def transcribe(
     request: Request,
@@ -194,14 +237,18 @@ async def transcribe(
     interview_id: Annotated[UUID | None, Form()] = None,
 ) -> dict[str, str | bool]:
     started = perf_counter()
-    provider = GroqTranscriptionProvider(get_settings(), request.app.state.transcription_client)
+    user_id = user.id
+    settings = get_settings()
+    provider = GroqTranscriptionProvider(settings, request.app.state.transcription_client)
     status, error_category = 200, None
     audio_bytes, audio_seconds = 0, None
     audio_format = AUDIO_FORMATS.get((audio.content_type or "").split(";", 1)[0].strip().lower())
     try:
+        check_guest_recording(db, user, interview_id)
         if audio_format is None:
             raise HTTPException(status_code=415, detail="This browser's audio format is unsupported.")
         language, prompt = interview_transcription_context(db, user, interview_id, language)
+        guest = user.is_guest
         db.rollback()
         recording = await audio.read(MAX_AUDIO_BYTES + 1)
         audio_bytes = len(recording)
@@ -213,6 +260,8 @@ async def transcribe(
             raise WhisperUnavailable("not_configured")
         pcm = await run_in_threadpool(decode_recording, recording, audio_format)
         audio_seconds = round(len(pcm) / (SAMPLE_RATE * 2), 2)
+        if guest and audio_seconds > GUEST_RECORDING_SECONDS:
+            raise InvalidVoiceAudio("Guest recordings can be up to two minutes long.")
         result = await provider.transcribe_pcm(pcm, language, prompt=prompt)
         return {"text": result.text, "needs_review": result.needs_review}
     except InvalidVoiceAudio as exc:
@@ -235,6 +284,17 @@ async def transcribe(
         }.get(exc.status_code, "request_error")
         raise
     finally:
+        db.rollback()
+        attempts = [
+            {
+                "provider": "groq", "model": provider.model, "latency_ms": attempt["latency_ms"],
+                "status": "error" if attempt["error_category"] else "success", "error_type": attempt["error_category"],
+                "estimated_cost": (max(audio_seconds or 0, 10) / 60 * settings.stt_cost_per_audio_minute)
+                if attempt["status"] == 200 else 0,
+            }
+            for attempt in provider.request_attempts
+        ]
+        await run_in_threadpool(record_voice_outcome, request, user_id, interview_id, "stt", status, error_category, attempts)
         logger.info("voice_transcription %s", json.dumps({
             **provider.health(), "language": language, "audio_format": audio_format, "audio_bytes": audio_bytes,
             "audio_seconds": audio_seconds, "status": status, "error_category": error_category,
@@ -250,7 +310,15 @@ def authorize_live_transcription(websocket: WebSocket) -> None:
     request = Request({**websocket.scope, "type": "http", "scheme": scheme, "method": "GET"})
     validate_origin(request)
     with SessionLocal() as db:
-        read_session(request, db)
+        auth = read_session(request, db)
+        if auth.user.is_guest:
+            active = db.scalars(select(Interview).where(
+                Interview.user_id == auth.user.id, Interview.status == InterviewStatus.IN_PROGRESS,
+                Interview.started_at.is_not(None),
+            ))
+            if not any(utcnow() < as_utc(item.started_at) + timedelta(minutes=item.duration_target_minutes) for item in active):
+                raise HTTPException(403, "Start an active interview before previewing speech.")
+        limit_guest_action(db, auth.user, "voice_preview", 24 * get_settings().guest_free_interviews)
 
 
 @router.websocket("/transcribe/live")
@@ -299,6 +367,7 @@ async def transcribe_live(websocket: WebSocket, language: InterviewLanguage = "e
 
 @router.post("/synthesize")
 async def synthesize(
+    http_request: Request,
     user: Annotated[User, Depends(current_user)],
     db: Annotated[Session, Depends(get_db)],
     request: SynthesisRequest | None = None,
@@ -309,23 +378,48 @@ async def synthesize(
         raise HTTPException(status_code=422, detail="Question text is required.")
     settings = get_settings()
     language = request.language if request else "en"
-    cloud_speech = cloud_speech_text(request, user.id, db) if request else None
+    user_id = user.id
+    cloud_speech = cloud_speech_text(request, user_id, db) if request else None
+    if user.is_guest:
+        if cloud_speech is None:
+            raise HTTPException(403, "Guests can play audio from their own interview.")
+        limit_guest_action(db, user, "question_audio", 40 * settings.guest_free_interviews)
+    interview_id = request.interview_id if request and cloud_speech else None
+    if request and request.question_id and cloud_speech:
+        interview_id = db.scalar(select(InterviewQuestion.interview_id).where(InterviewQuestion.id == request.question_id))
     db.rollback()
-    if cloud_speech:
-        cloud_text, interviewer_voice, language = cloud_speech
-        provider = ElevenLabsTextToSpeechProvider(settings, interviewer_voice)
-        if provider.available:
-            try:
-                audio = await provider.generate_speech(cloud_text, language)
-            except httpx.HTTPStatusError as exc:
-                logger.warning("ElevenLabs audio for %s failed with status %s", interviewer_voice or "default", exc.response.status_code)
-            except (TimeoutError, httpx.HTTPError, RuntimeError) as exc:
-                logger.warning("ElevenLabs audio for %s failed: %s", interviewer_voice or "default", type(exc).__name__)
-            else:
-                return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+    attempts = []
+    status, error = 200, None
     try:
-        audio = await run_in_threadpool(DeterministicTextToSpeechProvider().generate_speech, question, language)
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-        logger.warning("Server question audio failed: %s", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Could not generate question audio.") from exc
-    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+        if cloud_speech:
+            cloud_text, interviewer_voice, language = cloud_speech
+            provider = ElevenLabsTextToSpeechProvider(settings, interviewer_voice)
+            if provider.available:
+                started = perf_counter()
+                provider_error = None
+                try:
+                    audio = await provider.generate_speech(cloud_text, language)
+                except (TimeoutError, httpx.HTTPError, RuntimeError) as exc:
+                    provider_error = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "provider_unavailable"
+                    logger.warning("ElevenLabs audio failed: %s", type(exc).__name__)
+                else:
+                    return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+                finally:
+                    attempts.append({
+                        "provider": "elevenlabs", "model": provider.model_id,
+                        "latency_ms": round((perf_counter() - started) * 1000),
+                        "status": "error" if provider_error else "success", "error_type": provider_error,
+                        "estimated_cost": len(cloud_text) / 1000 * settings.tts_cost_per_1000_characters if not provider_error else 0,
+                    })
+        try:
+            audio = await run_in_threadpool(DeterministicTextToSpeechProvider().generate_speech, question, language)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            status, error = 503, "provider_unavailable"
+            logger.warning("Server question audio failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Could not generate question audio.") from exc
+        return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    except asyncio.CancelledError:
+        status = 499
+        raise
+    finally:
+        await run_in_threadpool(record_voice_outcome, http_request, user_id, interview_id, "tts", status, error, attempts)

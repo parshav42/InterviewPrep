@@ -9,14 +9,14 @@ INITIAL_CREDIT_INTERVIEWS = 5
 INITIAL_CREDIT_MINUTES = INITIAL_CREDIT_INTERVIEWS
 
 
-def ensure_credit_account(db: Session, user_id) -> Credit:
+def ensure_credit_account(db: Session, user_id, *, allocation: int = INITIAL_CREDIT_INTERVIEWS) -> Credit:
     credit = db.scalar(select(Credit).where(Credit.user_id == user_id).with_for_update())
     if credit:
         return credit
-    credit = Credit(user_id=user_id, balance_minutes=INITIAL_CREDIT_INTERVIEWS)
+    credit = Credit(user_id=user_id, balance_minutes=allocation)
     db.add(credit)
     db.flush()
-    db.add(CreditTransaction(user_id=user_id, amount_minutes=INITIAL_CREDIT_INTERVIEWS, transaction_type="GRANT"))
+    db.add(CreditTransaction(user_id=user_id, amount_minutes=allocation, transaction_type="GRANT"))
     return credit
 
 
