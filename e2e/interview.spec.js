@@ -57,11 +57,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await expect(page.getByRole('region', { name: 'Extracted resume text' })).not.toBeEmpty();
   await expect(page.locator('#resume-review li').first()).toBeVisible();
   await page.getByRole('button', { name: /Continue to job setup/ }).click();
-  const voice = page.getByLabel('Interviewer voice');
-  await expect(voice.locator('option')).toHaveText([
-    'Satish Khoche (default)', 'Sudhir (unavailable)', 'Omkar (unavailable)', 'Sammrudhi (unavailable)', 'Purva (unavailable)',
-  ]);
-  await expect(voice).toHaveValue('');
+  await expect(page.locator('#interviewer-voice')).toHaveText('Satish Khoche (default)');
   await page.locator('#prepare-interview').click();
   await expect(page.locator('#user-video')).toBeVisible();
   await expect(page.locator('.question-count')).toHaveText('Question 1');

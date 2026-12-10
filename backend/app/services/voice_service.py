@@ -18,6 +18,12 @@ MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
 SAMPLE_RATE = 16000
 GROQ_TRANSCRIPTION_TIMEOUT_SECONDS = 7
+INTERVIEW_VOICES = {
+    "technical": InterviewerVoice.SUDHIR,
+    "hr": InterviewerVoice.OMKAR,
+    "behavioral": InterviewerVoice.SAMMRUDHI,
+    "mixed": InterviewerVoice.PURVA,
+}
 AUDIO_FORMATS = {
     "audio/webm": "matroska",
     "video/webm": "matroska",

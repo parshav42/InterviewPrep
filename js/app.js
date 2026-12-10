@@ -454,7 +454,7 @@ const interviewTypes = [
 function setup() {
   const selection = (field, values) => values.map(value => `<button type="button" class="option" data-option="${field}" data-value="${value}" aria-pressed="${state[field] === value}">${value}</button>`).join('');
   const role = state.user?.target_role;
-  shell(practiceFrame(2, 'Set up your interview', 'Choose the format, difficulty, duration, and interviewer voice.', `
+  shell(practiceFrame(2, 'Set up your interview', 'Choose the format, difficulty, and duration.', `
     <form id="interview-setup">
       <h2>Target role</h2>
       <div class="saved-role">
@@ -477,12 +477,6 @@ function setup() {
         <fieldset class="field"><legend>Difficulty</legend><div class="option-grid">${selection('difficulty', ['Beginner', 'Intermediate', 'Advanced'])}</div></fieldset>
         <fieldset class="field"><legend>Duration</legend><div class="option-grid">${selection('duration', ['15 min', '30 min', '45 min', '60 min'])}</div></fieldset>
       </div>
-      <div class="field">
-        <label for="interviewer-voice">Interviewer voice</label>
-        <select id="interviewer-voice" name="interviewer_voice">
-          <option value="">${INTERVIEWER_NAME} (default)</option>
-        </select>
-      </div>
       <div class="form-actions">
         <button class="btn btn-quiet" type="button" data-view="resume">${icon('back')} Back</button>
         <button class="btn btn-primary" id="prepare-interview" type="submit">Start interview ${icon('arrow')}</button>
@@ -494,27 +488,22 @@ function setup() {
       <div><dt>Target role</dt><dd>${escapeHtml(role || 'Not set')}</dd></div>
       <div><dt>Resume</dt><dd>${escapeHtml(getLatestResume()?.original_filename || 'No resume selected')}</dd></div>
       <div><dt>Format</dt><dd>${escapeHtml(state.type)}</dd></div>
+      <div><dt>Interviewer voice</dt><dd id="interviewer-voice" aria-live="polite">Checking…</dd></div>
       <div><dt>Difficulty</dt><dd>${escapeHtml(state.difficulty)}</dd></div>
       <div><dt>Duration</dt><dd>${escapeHtml(state.duration)}</dd></div>
     </dl>
     <div class="aside-note">${icon('keyboard')} <span>Answer by speaking. A code editor opens for coding questions, and typing is available if your microphone is unavailable.</span></div>`));
 }
 
-async function loadInterviewerVoiceOptions(select) {
+async function showInterviewerVoice(element, interviewType) {
   interviewerVoicesRequest ||= voiceApi.settings({ signal: AbortSignal.timeout?.(5000) });
   try {
     const { interviewer_voices: voices = [] } = await interviewerVoicesRequest;
-    if (!select.isConnected) return;
-    for (const { key, name, available } of voices) {
-      const option = new Option(available ? name : `${name} (unavailable)`, key);
-      option.disabled = !available;
-      select.add(option);
-    }
-    if (voices.some(voice => voice.available && voice.key === state.interviewerVoice)) {
-      select.value = state.interviewerVoice;
-    }
+    const voice = voices.find(option => option.interview_type === interviewType);
+    element.textContent = voice?.available ? voice.name : `${INTERVIEWER_NAME} (default)`;
   } catch {
     interviewerVoicesRequest = null;
+    element.textContent = 'Couldn’t check voice';
   }
 }
 
@@ -1749,11 +1738,10 @@ function bindEvents() {
   document.querySelector('#description')?.addEventListener('input', event => { state.jobDescription = event.target.value; });
   const setupForm = document.querySelector('#interview-setup');
   if (setupForm) {
-    const voiceSelect = setupForm.elements.interviewer_voice;
-    loadInterviewerVoiceOptions(voiceSelect);
-    voiceSelect.addEventListener('change', () => { state.interviewerVoice = voiceSelect.value; });
+    const interviewType = state.type.toLowerCase().replace(/ interview$/, '');
+    showInterviewerVoice(document.querySelector('#interviewer-voice'), interviewType);
     syncJobSetupValidation();
-    setupForm.addEventListener('submit', event => { event.preventDefault(); prepareInterview(voiceSelect.value); });
+    setupForm.addEventListener('submit', event => { event.preventDefault(); prepareInterview(); });
   }
   document.querySelector('#camera-toggle')?.addEventListener('click', toggleCamera);
   document.querySelector('#speaker-toggle')?.addEventListener('click', () => {
@@ -1817,7 +1805,7 @@ async function handleFile(file) {
   }
 }
 
-async function prepareInterview(interviewerVoice) {
+async function prepareInterview() {
   if (state.preparingInterview || !canContinueToSetup()) return;
   const token = getSessionMarker();
   if (!token || !state.user?.target_role) return;
@@ -1826,7 +1814,6 @@ async function prepareInterview(interviewerVoice) {
     job_description: state.jobDescription,
     interview_type: state.type,
     difficulty: state.difficulty,
-    interviewer_voice: interviewerVoice || null,
     duration_target_minutes: Number.parseInt(state.duration, 10),
   };
   state.preparingInterview = true;

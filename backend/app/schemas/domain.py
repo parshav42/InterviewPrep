@@ -49,7 +49,6 @@ class InterviewCreate(BaseModel):
     job_description: str = Field(default="", max_length=30000)
     interview_type: str = Field(min_length=2, max_length=50)
     difficulty: str = Field(min_length=2, max_length=30)
-    interviewer_voice: InterviewerVoice | None = None
     duration_target_minutes: int = Field(ge=5, le=120)
 
 

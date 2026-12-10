@@ -18,13 +18,14 @@ from app.schemas.domain import AnswerCreate, AnswerResponse, FeedbackResponse, I
 from app.schemas.ai import FinalFeedback, QuestionOutput
 from app.services.llm.base import LLMResult
 from app.services.llm.factory import get_structured_llm_service
+from app.services.llm.interview_prompts import interview_format
 from app.services.llm.qwen_provider import LLMProviderError
 from app.services.usage_service import record_ai_usage
 from app.middleware.llm_rate_limit import check_llm_rate_limit
 from app.core.config import get_settings
 from app.services.credit_service import debit_interviews
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT, OPENING_QUESTION_COUNT, ready_question, related_question
-from app.services.voice_service import ElevenLabsTextToSpeechProvider
+from app.services.voice_service import INTERVIEW_VOICES, ElevenLabsTextToSpeechProvider
 
 router = APIRouter(prefix="/api/interviews", tags=["interviews"])
 logger = logging.getLogger(__name__)
@@ -169,8 +170,6 @@ def interviewer_context(interview: Interview, user: User, db: Session, instructi
 def create_interview(payload: InterviewCreate, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> Interview:
     if not payload.resume_id:
         raise HTTPException(status_code=422, detail="A resume is required to start an interview")
-    if payload.interviewer_voice and not ElevenLabsTextToSpeechProvider(get_settings(), payload.interviewer_voice).available:
-        raise HTTPException(status_code=422, detail="The selected interviewer voice is unavailable. Choose another voice.")
     if not db.scalar(select(Resume).where(Resume.id == payload.resume_id, Resume.user_id == user.id, Resume.deleted_at.is_(None))):
         raise HTTPException(status_code=404, detail="Resume not found")
     if payload.job_id and not db.scalar(select(Job).where(Job.id == payload.job_id, Job.user_id == user.id)):
@@ -190,7 +189,10 @@ def create_interview(payload: InterviewCreate, user: Annotated[User, Depends(cur
         interview_fields["job_id"] = job.id
     elif not payload.job_id and payload.job_description.strip():
         raise HTTPException(status_code=422, detail="Save your target role before adding a job description")
-    interview = Interview(user_id=user.id, **interview_fields)
+    interviewer_voice = INTERVIEW_VOICES[interview_format(payload.interview_type)]
+    if not ElevenLabsTextToSpeechProvider(get_settings(), interviewer_voice).available:
+        interviewer_voice = None
+    interview = Interview(user_id=user.id, interviewer_voice=interviewer_voice, **interview_fields)
     db.add(interview)
     db.commit()
     db.refresh(interview)

@@ -223,14 +223,14 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     assert json.loads(requests[-1].content)["text"] == INTERVIEW_CLOSING_TEXT
 
 
-def test_named_voice_is_saved_and_used_for_the_greeting_and_closing(client, monkeypatch):
+def test_interview_type_selects_the_voice_for_greeting_and_closing(client, monkeypatch):
     settings = get_settings().model_copy(update={
         "elevenlabs_api_key": SecretStr("test-voice-key"),
         "elevenlabs_voice_id": "default-voice",
-        "elevenlabs_voice_id_sudhir": "",
+        "elevenlabs_voice_id_sudhir": "sudhir-voice",
         "elevenlabs_voice_id_omkar": " omkar-voice ",
-        "elevenlabs_voice_id_sammrudhi": "",
-        "elevenlabs_voice_id_purva": "",
+        "elevenlabs_voice_id_sammrudhi": "sammrudhi-voice",
+        "elevenlabs_voice_id_purva": "purva-voice",
     })
     requests = []
 
@@ -243,41 +243,53 @@ def test_named_voice_is_saved_and_used_for_the_greeting_and_closing(client, monk
     monkeypatch.setattr(voice, "ElevenLabsTextToSpeechProvider", lambda settings, interviewer_voice=None:
         ElevenLabsTextToSpeechProvider(settings, interviewer_voice, transport=httpx.MockTransport(elevenlabs)))
     headers = auth_headers(client, "named-voice@example.com")
+    voices = [
+        ("Technical Interview", "technical", "Sudhir"),
+        ("HR", "hr", "Omkar"),
+        ("Behavioral Interview", "behavioral", "Sammrudhi"),
+        ("Mixed", "mixed", "Purva"),
+    ]
     options = client.get("/api/voice/settings", headers=headers).json()["interviewer_voices"]
     assert options == [
-        {"key": "sudhir", "name": "Sudhir", "available": False},
-        {"key": "omkar", "name": "Omkar", "available": True},
-        {"key": "sammrudhi", "name": "Sammrudhi", "available": False},
-        {"key": "purva", "name": "Purva", "available": False},
+        {"interview_type": key, "key": name.lower(), "name": name, "available": True}
+        for _, key, name in voices
     ]
 
     resume = client.post("/api/resumes/upload", headers=headers, files={
         "file": ("resume.pdf", pdf_bytes(), "application/pdf"),
     }).json()
-    payload = {"resume_id": resume["id"], "interview_type": "HR", "difficulty": "Beginner", "duration_target_minutes": 15}
-    for unavailable in ("sudhir", "unrecognized-voice-id"):
-        rejected = client.post("/api/interviews", headers=headers, json={**payload, "interviewer_voice": unavailable})
-        assert rejected.status_code == 422
-    created = client.post("/api/interviews", headers=headers, json={**payload, "interviewer_voice": "omkar"})
-    assert created.status_code == 201
-    interview_id = created.json()["id"]
-    started = client.post(f"/api/interviews/{interview_id}/start", headers=headers)
-    assert started.status_code == 200
-    resumed = client.get(f"/api/interviews/{interview_id}", headers=headers).json()
-    assert resumed["interviewer_voice"] == "omkar"
-    assert resumed["interviewer_name"] == "Omkar"
+    payload = {"resume_id": resume["id"], "difficulty": "Beginner", "duration_target_minutes": 15}
+    for interview_type, _, name in voices:
+        voice_key = name.lower()
+        created = client.post("/api/interviews", headers=headers, json={**payload, "interview_type": interview_type})
+        assert created.status_code == 201
+        interview_id = created.json()["id"]
+        started = client.post(f"/api/interviews/{interview_id}/start", headers=headers)
+        assert started.status_code == 200
+        resumed = client.get(f"/api/interviews/{interview_id}", headers=headers).json()
+        assert resumed["interviewer_voice"] == voice_key
+        assert resumed["interviewer_name"] == name
 
-    welcome = client.get("/api/voice/settings", params={"period": "afternoon", "interviewer_voice": "omkar"}, headers=headers).json()
-    assert welcome["use_server_synthesis"] is True
-    assert "I'm Omkar from InterviewAI." in welcome["welcome_text"]
-    question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
-    greeting = client.post("/api/voice/synthesize", headers=headers, json={
-        "text": f"{welcome['welcome_text']} {question['question_text']}", "question_id": question["id"],
-    })
-    assert greeting.headers["content-type"] == "audio/mpeg"
-    assert client.post(f"/api/interviews/{interview_id}/end", headers=headers).status_code == 200
-    closing = client.post("/api/voice/synthesize", headers=headers, json={
-        "text": INTERVIEW_CLOSING_TEXT, "interview_id": interview_id,
-    })
-    assert closing.headers["content-type"] == "audio/mpeg"
-    assert [request.url.path for request in requests] == ["/v1/text-to-speech/omkar-voice"] * 2
+        welcome = client.get("/api/voice/settings", headers=headers, params={
+            "period": "afternoon", "interviewer_voice": voice_key,
+        }).json()
+        assert welcome["use_server_synthesis"] is True
+        assert f"I'm {name} from InterviewAI." in welcome["welcome_text"]
+        question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
+        greeting = client.post("/api/voice/synthesize", headers=headers, json={
+            "text": f"{welcome['welcome_text']} {question['question_text']}", "question_id": question["id"],
+        })
+        assert greeting.headers["content-type"] == "audio/mpeg"
+        assert client.post(f"/api/interviews/{interview_id}/end", headers=headers).status_code == 200
+        closing = client.post("/api/voice/synthesize", headers=headers, json={
+            "text": INTERVIEW_CLOSING_TEXT, "interview_id": interview_id,
+        })
+        assert closing.headers["content-type"] == "audio/mpeg"
+
+    assert [request.url.path for request in requests] == [
+        f"/v1/text-to-speech/{name.lower()}-voice" for _, _, name in voices for _ in range(2)
+    ]
+    settings.elevenlabs_voice_id_sudhir = ""
+    fallback = client.post("/api/interviews", headers=headers, json={**payload, "interview_type": "Technical"})
+    assert fallback.status_code == 201
+    assert fallback.json()["interviewer_voice"] is None

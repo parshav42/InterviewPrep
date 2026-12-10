@@ -23,6 +23,7 @@ from app.db.models.user import User
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
 from app.services.voice_service import (
     AUDIO_FORMATS,
+    INTERVIEW_VOICES,
     MAX_AUDIO_BYTES,
     MAX_AUDIO_SECONDS,
     SAMPLE_RATE,
@@ -56,6 +57,7 @@ class SynthesisRequest(BaseModel):
 
 
 class InterviewerVoiceOption(BaseModel):
+    interview_type: str
     key: InterviewerVoice
     name: str
     available: bool
@@ -86,9 +88,10 @@ def voice_settings(
     else:
         response.interviewer_voices = [
             InterviewerVoiceOption(
-                key=voice, name=voice.label, available=ElevenLabsTextToSpeechProvider(settings, voice).available,
+                interview_type=interview_type, key=voice, name=voice.label,
+                available=ElevenLabsTextToSpeechProvider(settings, voice).available,
             )
-            for voice in InterviewerVoice
+            for interview_type, voice in INTERVIEW_VOICES.items()
         ]
     return response
 
@@ -240,9 +243,9 @@ async def synthesize(
             try:
                 audio = await provider.generate_speech(cloud_text)
             except httpx.HTTPStatusError as exc:
-                logger.warning("ElevenLabs question audio failed with status %s", exc.response.status_code)
+                logger.warning("ElevenLabs audio for %s failed with status %s", interviewer_voice or "default", exc.response.status_code)
             except (TimeoutError, httpx.HTTPError, RuntimeError) as exc:
-                logger.warning("ElevenLabs question audio failed: %s", type(exc).__name__)
+                logger.warning("ElevenLabs audio for %s failed: %s", interviewer_voice or "default", type(exc).__name__)
             else:
                 return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
     try:
