@@ -1,6 +1,15 @@
 import { expect } from '@playwright/test';
 import { password, test } from './session-helpers.js';
 
+test('first-time visitors can see the interview practice workflow', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'How it works' })).toBeVisible();
+  await expect(page.getByText('Add your resume', { exact: true })).toBeVisible();
+  await expect(page.getByText('Set up your interview', { exact: true })).toBeVisible();
+  await expect(page.getByText('Practice out loud', { exact: true })).toBeVisible();
+  await expect(page.getByText('Review your feedback', { exact: true })).toBeVisible();
+});
+
 test('candidate registration, cookie login, session restore and logout', async ({ page }) => {
   const email = `browser-auth-${Date.now()}@example.com`;
   await page.addInitScript(() => localStorage.setItem('interviewai_access_token', 'unusable-old-session'));

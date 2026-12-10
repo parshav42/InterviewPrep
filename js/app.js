@@ -636,6 +636,15 @@ function auth() {
         <h2>Practice for the role you want.</h2>
         <p>Interview questions shaped by your resume, with feedback you can use in your next practice session.</p>
       </div>
+      <section class="auth-workflow" aria-labelledby="auth-workflow-title">
+        <h3 id="auth-workflow-title">How it works</h3>
+        <ol>
+          <li><span>1</span><div><strong>Add your resume</strong><small>Upload a PDF or DOCX to personalize your questions.</small></div></li>
+          <li><span>2</span><div><strong>Set up your interview</strong><small>Choose a role, format, difficulty, and duration.</small></div></li>
+          <li><span>3</span><div><strong>Practice out loud</strong><small>Answer interview questions by voice or text.</small></div></li>
+          <li><span>4</span><div><strong>Review your feedback</strong><small>See your results and practice again anytime.</small></div></li>
+        </ol>
+      </section>
       ${orbitArtwork('auth-art')}
     </section>
     <section class="auth-pane">
