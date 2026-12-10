@@ -1,13 +1,18 @@
 import { expect } from '@playwright/test';
 import { password, test } from './session-helpers.js';
 
-test('first-time visitors can see the interview practice workflow', async ({ page }) => {
+test('mobile sign-in keeps guest access and account recovery visible', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'How it works' })).toBeVisible();
-  await expect(page.getByText('Add your resume', { exact: true })).toBeVisible();
-  await expect(page.getByText('Set up your interview', { exact: true })).toBeVisible();
-  await expect(page.getByText('Practice out loud', { exact: true })).toBeVisible();
-  await expect(page.getByText('Review your feedback', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Continue as guest' })).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Privacy & analytics' })).toBeInViewport();
+  await page.getByRole('button', { name: 'Forgot password?' }).click();
+  await expect(page.getByRole('button', { name: 'Send reset link' })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to sign in' }).click();
+  await page.getByRole('button', { name: 'Resend verification' }).click();
+  await expect(page.getByRole('button', { name: 'Send verification email' })).toBeVisible();
 });
 
 test('candidate registration, cookie login, session restore and logout', async ({ page }) => {

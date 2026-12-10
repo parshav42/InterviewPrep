@@ -564,14 +564,14 @@ test('guest can practise, leave optional feedback, and keep history when creatin
     window.speechSynthesis.speak = utterance => setTimeout(() => { utterance.onstart?.(); utterance.onend?.(); }, 10);
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Privacy and analytics' }).click();
+  await page.getByRole('button', { name: 'Privacy & analytics' }).click();
   await expect(page.getByRole('dialog')).toContainText('Optional analytics are off.');
   await page.getByRole('button', { name: 'Allow analytics' }).click();
   await expect(page.getByRole('dialog')).toContainText('Optional analytics are on.');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
 
   const guestResponse = page.waitForResponse(res => res.url().endsWith('/api/auth/guest'));
-  await page.getByRole('button', { name: 'Try as Guest' }).click();
+  await page.getByRole('button', { name: 'Continue as guest' }).click();
   const { user: guest } = await (await guestResponse).json();
   expect(guest.is_guest).toBe(true);
   expect(guest.email).toBeNull();

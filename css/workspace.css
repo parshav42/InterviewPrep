@@ -259,30 +259,46 @@ textarea { resize: vertical; }
 .session-details dt { color: var(--muted); }
 .session-details dd { font-weight: 700; text-align: right; overflow-wrap: anywhere; min-width: 0; }
 
-.auth-layout { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1.07fr) minmax(0, 1fr); }
-.auth-visual { display: flex; flex-direction: column; justify-content: space-between; gap: 28px; padding: clamp(24px, 5vw, 77px); min-height: 680px; }
-.auth-visual .brand { align-self: flex-start; position: relative; z-index: 1; width: clamp(144px, 13vw, 180px); }
-.auth-story { max-width: 485px; position: relative; z-index: 1; }
-.auth-story h2 { max-width: 13ch; text-wrap: balance; font-size: clamp(37px, 5.3vw, 75px); line-height: 1.02; letter-spacing: -.066em; }
-.auth-story p { max-width: 35ch; margin-top: 14px; color: #e3d6f7; font-size: clamp(14px, 1.4vw, 17px); }
-.auth-workflow { position: relative; z-index: 1; width: min(100%, 485px); }
-.auth-workflow h3 { margin-bottom: 12px; color: #e6daff; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; }
-.auth-workflow ol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
-.auth-workflow li { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
-.auth-workflow li > span { display: grid; place-items: center; width: 25px; height: 25px; flex: 0 0 auto; border: 1px solid #d9c7ff88; border-radius: 50%; color: #f0e8ff; font-size: 12px; font-weight: 800; }
-.auth-workflow li strong, .auth-workflow li small { display: block; }
-.auth-workflow li strong { color: #fff; font-size: 13px; }
-.auth-workflow li small { margin-top: 2px; color: #d3c4ed; font-size: 11px; line-height: 1.4; }
-.auth-art { inset: 40% 0 -12% 3%; background: var(--auth-art, none) center / contain no-repeat; }
-.auth-art .orbit-field { width: min(87%, 490px); translate: 9% 7%; }
-.auth-pane { display: grid; align-content: center; justify-items: center; padding: clamp(22px, 5vw, 72px); background: #fcfbff; }
-.auth-form { width: min(100%, 390px); }
-.auth-form header { margin-bottom: 25px; }
-.auth-form header p { margin-top: 9px; }
-.auth-form h1 { font-size: clamp(31px, 3.5vw, 44px); }
-.auth-form .btn { width: 100%; margin-top: 10px; }
-.auth-switch { text-align: center; margin-top: 14px; color: var(--muted); }
-.auth-switch button { margin-left: 4px; }
+.auth-layout { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
+.auth-visual {
+  display: grid; grid-template-rows: auto auto minmax(170px, 1fr); gap: clamp(24px, 5dvh, 54px);
+  padding: clamp(32px, 5.2vw, 84px);
+}
+.auth-visual .brand { width: clamp(144px, 12vw, 174px); }
+.auth-story { max-width: 570px; }
+.auth-story h2 { max-width: 15ch; text-wrap: balance; font-size: clamp(38px, 4vw, 68px); line-height: 1.05; letter-spacing: -.055em; }
+.auth-story p { max-width: 37ch; margin-top: 14px; color: #e3d6f7; font-size: 16px; }
+.auth-art {
+  position: relative; container-type: size;
+  background: var(--auth-art, none) center / contain no-repeat;
+}
+.auth-art .orbit-field { width: min(90%, 390px); width: min(90cqw, 120cqh, 390px); }
+.auth-pane {
+  display: grid; grid-template-rows: minmax(24px, 1fr) auto minmax(64px, 1fr); justify-items: center;
+  padding: 28px clamp(24px, 6vw, 84px) 20px; background: #fcfbff;
+}
+.auth-form { grid-row: 2; width: min(100%, 390px); }
+.auth-form header { margin-bottom: 26px; }
+.auth-form header p { margin-top: 8px; }
+.auth-form h1 { font-size: clamp(33px, 3.5vw, 46px); }
+.auth-form input { min-height: 48px; }
+.auth-password {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'label help' 'input input'; gap: 6px 8px; align-items: center;
+}
+.auth-password label { grid-area: label; margin: 0; }
+.auth-password input { grid-area: input; }
+.auth-password .text-button { grid-area: help; min-height: 24px; padding: 2px 0; font-size: 13px; }
+.auth-actions { display: grid; gap: 10px; margin-top: 22px; }
+.auth-actions .btn { min-height: 48px; }
+.auth-switch { margin-top: 8px; text-align: center; }
+.auth-switch .text-button { min-height: 44px; font-size: 13px; }
+.auth-footer {
+  grid-row: 3; align-self: end; width: min(100%, 390px);
+  display: flex; flex-wrap: wrap; justify-content: center; column-gap: 22px; border-top: 1px solid var(--line);
+}
+.auth-footer .text-button { min-height: 44px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.auth-footer .text-button:hover { color: var(--primary); }
 
 .profile-card { max-width: 790px; }
 .profile-head, .profile-row { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; }
@@ -421,6 +437,15 @@ dialog::backdrop { background: #160d29aa; backdrop-filter: blur(4px); }
   .hero-content { width: min(74%, 455px); }
   .dashboard-grid { grid-template-columns: 1fr; }
 }
+@media (max-width: 800px) {
+  .auth-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .auth-visual { display: flex; justify-content: center; padding: 22px; }
+  .auth-story, .auth-art { display: none; }
+  .auth-pane { grid-template-rows: auto minmax(52px, 1fr); padding: 26px 24px 12px; }
+  .auth-form { grid-row: 1; }
+  .auth-form header { margin-bottom: 22px; }
+  .auth-footer { grid-row: 2; }
+}
 @media (max-width: 710px) {
   .workspace-shell { padding: 0 0 calc(65px + env(safe-area-inset-bottom)); }
   .sidebar { inset: auto 0 0; width: 100%; padding: 5px 7px calc(5px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line); overflow: visible; }
@@ -440,14 +465,6 @@ dialog::backdrop { background: #160d29aa; backdrop-filter: blur(4px); }
   .stat-grid { gap: 8px; margin: 13px 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .panel { padding: 15px; }
   .toast-region { bottom: calc(68px + env(safe-area-inset-bottom)); }
-  .auth-layout { grid-template-columns: 1fr; }
-  .auth-visual { min-height: 0; gap: 20px; padding: 20px; }
-  .auth-story h2 { font-size: clamp(28px, 7.5vw, 44px); }
-  .auth-story p { margin-top: 8px; }
-  .auth-workflow ol { gap: 10px; }
-  .auth-art { inset: 0 -7% -7% 45%; opacity: .62; }
-  .auth-art .orbit-field { translate: 12% 5%; }
-  .auth-pane { display: grid; align-content: start; padding: 24px 18px 30px; }
   .live-interview { padding-bottom: calc(82px + env(safe-area-inset-bottom)); padding-top: 15px; }
   .live-workspace { grid-template-columns: 1fr; margin-top: 12px; }
   .live-stage { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

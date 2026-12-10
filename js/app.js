@@ -620,8 +620,8 @@ async function openAnalyticsPreferences() {
 function auth() {
   const mode = state.authMode;
   const form = {
-    login: ['Welcome back', 'Sign in to continue your interview practice.', 'Sign in'],
-    register: ['Create your account', 'Set up your InterviewAI workspace.', 'Create account'],
+    login: ['Welcome back', '', 'Sign in'],
+    register: ['Create your account', '', 'Create account'],
     resend: ['Verify your email', 'Request a fresh verification link.', 'Send verification email'],
     forgot: ['Forgot your password?', 'Request a link to choose a new password.', 'Send reset link'],
     verify: ['Verify your email', 'Enter your account password to confirm this address.', 'Verify email'],
@@ -635,38 +635,36 @@ function auth() {
       ${brand(false, true)}
       <div class="auth-story">
         <h2>Practice for the role you want.</h2>
-        <p>Interview questions shaped by your resume, with feedback you can use in your next practice session.</p>
+        <p>Get questions tailored to your resume and feedback on your answers.</p>
       </div>
-      <section class="auth-workflow" aria-labelledby="auth-workflow-title">
-        <h3 id="auth-workflow-title">How it works</h3>
-        <ol>
-          <li><span>1</span><div><strong>Add your resume</strong><small>Upload a PDF or DOCX to personalize your questions.</small></div></li>
-          <li><span>2</span><div><strong>Set up your interview</strong><small>Choose a role, format, difficulty, and duration.</small></div></li>
-          <li><span>3</span><div><strong>Practice out loud</strong><small>Answer interview questions by voice or text.</small></div></li>
-          <li><span>4</span><div><strong>Review your feedback</strong><small>See your results and practice again anytime.</small></div></li>
-        </ol>
-      </section>
       ${orbitArtwork('auth-art')}
     </section>
     <section class="auth-pane">
       <form class="auth-form" id="auth-form">
-        <header><h1>${form[0]}</h1><p class="subtle">${form[1]}</p>
-          ${mode === 'login' ? '<button class="btn btn-secondary" id="try-guest" type="button">Try as Guest</button><p class="subtle">Start practising with a free interview.</p>' : ''}
-        </header>
+        <header><h1>${form[0]}</h1>${form[1] ? `<p class="subtle">${form[1]}</p>` : ''}</header>
         ${mode === 'register' ? '<div class="field"><label for="auth-name">Full name</label><input id="auth-name" name="name" autocomplete="name" maxlength="160" required></div>' : ''}
         ${collectingEmail ? '<div class="field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" required></div>' : ''}
-        ${collectingPassword ? `<div class="field"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" autocomplete="${newPassword ? 'new-password' : 'current-password'}" minlength="${newPassword ? 12 : 1}" maxlength="128" required></div>` : ''}
+        ${collectingPassword ? `<div class="field auth-password">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" name="password" type="password" autocomplete="${newPassword ? 'new-password' : 'current-password'}" minlength="${newPassword ? 12 : 1}" maxlength="128" required>
+          ${mode === 'login' ? '<button class="text-button" data-auth-mode="forgot" type="button">Forgot password?</button>' : ''}
+        </div>` : ''}
         ${mode === 'login' ? '<div class="field" id="auth-mfa-field" hidden><label for="auth-code">Authenticator code</label><input id="auth-code" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></div>' : ''}
         <p id="auth-error" class="form-error" role="alert"></p>
         <p id="auth-message" class="subtle" role="status">${escapeHtml(state.authMessage || '')}</p>
-        <button class="btn btn-primary" id="auth-submit" type="submit">${form[2]} ${icon('arrow')}</button>
+        <div class="auth-actions">
+          <button class="btn btn-primary" id="auth-submit" type="submit">${form[2]}</button>
+          ${mode === 'login' ? '<button class="btn btn-secondary" id="try-guest" type="button">Continue as guest</button>' : ''}
+        </div>
         <p class="auth-switch">
           ${mode === 'login' ? '<button class="text-button" data-auth-mode="register" type="button">Create an account</button>' : '<button class="text-button" data-auth-mode="login" type="button">Back to sign in</button>'}
-          ${mode === 'login' || mode === 'reset' ? '<button class="text-button" data-auth-mode="forgot" type="button">Forgot password?</button>' : ''}
-          ${['login', 'register', 'verify'].includes(mode) ? '<button class="text-button" data-auth-mode="resend" type="button">Resend verification</button>' : ''}
         </p>
-        <p class="auth-switch"><button class="text-button" type="button" data-analytics-preferences>Privacy and analytics</button></p>
       </form>
+      <footer class="auth-footer">
+        ${['login', 'register', 'verify'].includes(mode) ? '<button class="text-button" data-auth-mode="resend" type="button">Resend verification</button>' : ''}
+        ${mode === 'reset' ? '<button class="text-button" data-auth-mode="forgot" type="button">Forgot password?</button>' : ''}
+        <button class="text-button" type="button" data-analytics-preferences>Privacy &amp; analytics</button>
+      </footer>
     </section>
   </main>`, true);
 }
