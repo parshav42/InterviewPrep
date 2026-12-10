@@ -4,7 +4,6 @@ import json
 import logging
 import re
 from typing import Annotated
-from unicodedata import category
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
@@ -16,11 +15,11 @@ from app.api.dependencies import current_user
 from app.db.database import SessionLocal, get_db
 from app.db.models.domain import Answer, Feedback, Interview, InterviewQuestion, InterviewStatus, Job, Resume
 from app.db.models.user import User
-from app.schemas.domain import AnswerCreate, AnswerResponse, FeedbackResponse, InterviewCreate, InterviewResponse, QuestionResponse
+from app.schemas.domain import AnswerCreate, AnswerResponse, FeedbackResponse, InterviewCreate, InterviewResponse, InterviewSessionResponse, QuestionResponse
 from app.schemas.ai import FinalFeedback, QuestionOutput
 from app.services.llm.base import LLMResult
 from app.services.llm.factory import get_structured_llm_service
-from app.services.llm.interview_prompts import interview_format
+from app.services.llm.interview_prompts import interview_format, normalized_text
 from app.services.llm.qwen_provider import LLMProviderError
 from app.services.usage_service import record_ai_usage
 from app.middleware.llm_rate_limit import check_llm_rate_limit
@@ -39,10 +38,6 @@ INTERVIEW_LANGUAGE_GUIDANCE = {
 }
 
 
-def normalized_text(value: str) -> str:
-    return " ".join("".join(character.lower() if character.isalnum() or category(character).startswith("M") else " " for character in value).split())
-
-
 def owned_interview(interview_id: UUID, user_id: UUID, db: Session) -> Interview:
     interview = db.scalar(select(Interview).where(Interview.id == interview_id, Interview.user_id == user_id))
     if not interview:
@@ -50,38 +45,47 @@ def owned_interview(interview_id: UUID, user_id: UUID, db: Session) -> Interview
     return interview
 
 
-def fallback_final_feedback(evaluations: list[tuple[Feedback, Answer, InterviewQuestion]] | None) -> FinalFeedback:
-    if evaluations:
-        score_values = []
-        for feedback, _, _ in evaluations:
-            values = [feedback.technical_score, feedback.communication_score, feedback.relevance_score, feedback.clarity_score, feedback.confidence_score]
-            score_values.append(sum(values) / len(values))
-        overall_score = round(sum(score_values) / len(score_values), 1)
-        summary = "Final feedback could not be generated because the analysis service was unavailable. The results below reflect the answer evaluations captured during the interview."
-    else:
-        overall_score = 0.0
-        summary = "No answers were submitted for feedback."
-    return FinalFeedback(overall_score=overall_score, summary=summary, strengths=[], weaknesses=[], recommended_practice=[])
+def fallback_final_feedback(evaluations: list[Feedback], submitted: int) -> FinalFeedback:
+    if not evaluations:
+        summary = "Your answers were saved, but the analysis service couldn’t score them." if submitted else "No answers were submitted for feedback."
+        return FinalFeedback(overall_score=0, summary=summary, strengths=[], weaknesses=[], recommended_practice=[])
+
+    scores = [
+        (item.technical_score + item.communication_score + item.relevance_score + item.clarity_score + item.confidence_score) / 5
+        for item in evaluations
+    ]
+    summary = "Your feedback is based on all submitted answers."
+    if len(evaluations) < submitted:
+        summary = f"This feedback covers {len(evaluations)} of your {submitted} submitted answers."
+    return FinalFeedback(
+        overall_score=round(sum(scores) / len(scores), 1),
+        summary=summary,
+        strengths=list(dict.fromkeys(text for item in evaluations for text in item.strengths if isinstance(text, str)))[:5],
+        weaknesses=list(dict.fromkeys(text for item in evaluations for text in item.weaknesses if isinstance(text, str)))[:5],
+        recommended_practice=list(dict.fromkeys(text for item in evaluations for text in item.suggestions if isinstance(text, str)))[:5],
+    )
 
 
 def classify_answer(text: str) -> str:
-    cleaned = " ".join(str(text or "").strip().split())
-    normalized = cleaned.lower()
+    cleaned = normalized_text(text)
     if not cleaned:
         return "empty"
     skip_commands = (
         "next", "next question", "skip", "skip this question", "pass", "move on",
         "can we move on", "can we move on to the next question",
+        "अगला सवाल", "अगला प्रश्न", "इस सवाल को छोड़ दें", "स्किप",
     )
-    give_up_tokens = ("i don't know", "i do not know", "dont know", "don't know", "no idea", "not sure", "idk", "don't remember", "do not remember")
-    if normalized_text(normalized).removesuffix(" please").removeprefix("please ") in skip_commands:
+    cleaned = cleaned.removesuffix(" please").removeprefix("please ").removeprefix("sorry ")
+    if cleaned in skip_commands:
         return "skip"
-    if len(cleaned.split()) < 5 and any(token in normalized for token in give_up_tokens):
+    if cleaned in {
+        "i don t know", "i do not know", "i dont know", "don t know", "dont know", "no idea",
+        "not sure", "i m not sure", "i am not sure", "idk", "i don t remember", "i do not remember",
+        "मुझे नहीं पता", "मुझे पता नहीं", "पता नहीं", "मुझे याद नहीं",
+    }:
         return "give_up"
     if len(cleaned.split()) < 5:
         return "short"
-    if any(token in normalized for token in give_up_tokens):
-        return "give_up"
     return "normal"
 
 
@@ -90,8 +94,7 @@ def classify_answer_quality(answer_text: str) -> str:
     normalized = cleaned.lower()
     if not cleaned:
         return "vague"
-    filler_patterns = ("i don't know", "i do not know", "not sure", "no idea", "unsure", "can't answer", "cannot answer")
-    if any(pattern in normalized for pattern in filler_patterns):
+    if classify_answer(cleaned) == "give_up" or normalized in {"unsure", "i can't answer", "i cannot answer"}:
         return "vague"
     emotional_patterns = ("frustrated", "annoyed", "nervous", "upset", "angry", "confused", "stressed", "panicked", "overwhelmed", "lost", "sorry", "feels bad", "feeling bad", "bad experience")
     if any(pattern in normalized for pattern in emotional_patterns):
@@ -124,7 +127,7 @@ def interview_role(interview: Interview, user: User, db: Session) -> str | None:
 
 
 def ready_interview_question(interview: Interview, user: User, db: Session, number: int) -> InterviewQuestion:
-    title = interview_role(interview, user, db) if number == 2 else user.target_role
+    title = interview_role(interview, user, db) if number > 1 else None
     role = f"the {title} role" if title else "this role"
     if interview.language == "hi":
         role = f"{title} की भूमिका" if title else "इस भूमिका"
@@ -135,43 +138,40 @@ def ready_interview_question(interview: Interview, user: User, db: Session, numb
     )
 
 
-def interviewer_context(interview: Interview, user: User, db: Session, instruction: str, *, include_prepared: bool = False) -> str:
+def interviewer_context(
+    interview: Interview, user: User, db: Session, instruction: str, *,
+    include_prepared: bool = False, evaluation_turn: int | None = None, quality: str | None = None,
+) -> str:
     resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
     profile = {
-        key: value for key, value in resume.parsed_profile_json.items()
+        key: value for key, value in (resume.parsed_profile_json or {}).items()
         if key not in {"resume_improvements", "resume_review_status"}
     } if resume and not resume.deleted_at else {}
     resume_text = resume.extracted_text[:8000] if resume and not resume.deleted_at and not profile.get("interview_questions") else ""
     job = db.get(Job, interview.job_id) if interview.job_id else None
-    history = []
-    questions = db.execute(
-        select(InterviewQuestion, Answer).outerjoin(Answer, Answer.question_id == InterviewQuestion.id)
-        .where(InterviewQuestion.interview_id == interview.id).order_by(InterviewQuestion.question_number)
-    ).all()
-    last_quality = "none"
-    answered = 0
-    for item, answer in questions:
-        if answer or include_prepared:
-            history.append(f"Q{item.question_number} ({item.category}): {item.question_text}\nA{item.question_number}: {answer.answer_text[:2000] if answer else '[not answered]'}")
-        if answer:
-            answered += 1
-        if answer and answer.quality_signal:
-            last_quality = answer.quality_signal
+    turn_context = ""
+    if include_prepared:
+        questions = db.scalars(select(InterviewQuestion).where(
+            InterviewQuestion.interview_id == interview.id,
+        ).order_by(InterviewQuestion.question_number))
+        turn_context = "Questions already selected:\n" + "\n".join(
+            f"Q{item.question_number} ({item.category}): {item.question_text}" for item in questions
+        ) + "\n"
+    elif evaluation_turn is not None:
+        turn_context = f"Question number: {evaluation_turn}\nLast answer quality: {quality or 'none'}\n"
     return (
         f"Candidate name: {user.full_name}\n"
-        f"Role: {job.title if job else 'Target role'}\n"
+        f"Role: {job.title if job else user.target_role or 'Target role'}\n"
         f"Interview type: {interview.interview_type}\n"
         f"Interview language: {INTERVIEW_LANGUAGE_GUIDANCE[interview.language]}\n"
         f"Difficulty: {interview.difficulty}\n"
-        f"Current question number: {answered + 1}\n"
         f"Maximum questions: {get_settings().max_interview_questions}\n"
-        f"Last answer quality: {last_quality}\n"
         f"Instruction: {instruction}\n"
-        f"Previous questions and answers:\n{'\n'.join(history) or '[none]'}\n"
-        f"Resume summary (includes optional topic ideas): {profile}\n"
-        f"Job analysis: {(job.parsed_analysis_json if job else {})}\n"
-        f"Job description: {(job.job_description if job else '')[:8000]}\n"
-        f"Resume text for extra context: {resume_text}"
+        f"{turn_context}"
+        f"Resume summary (includes optional topic ideas): {str(profile)[:2400]}\n"
+        f"Job analysis: {str(job.parsed_analysis_json if job else {})[:1000]}\n"
+        f"Job description: {(job.job_description if job else '')[:2400]}\n"
+        f"Resume text for extra context: {resume_text[:2000]}"
     )
 
 
@@ -234,25 +234,35 @@ def list_interviews(user: Annotated[User, Depends(current_user)], db: Annotated[
     return interviews
 
 
-@router.get("/{interview_id}", response_model=InterviewResponse)
-def get_interview(interview_id: UUID, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> Interview:
+def interview_session(interview: Interview, db: Session) -> InterviewSessionResponse:
+    response = InterviewSessionResponse.model_validate(interview)
+    if interview.status == InterviewStatus.IN_PROGRESS:
+        question = unanswered_question(interview.id, db)
+        if question:
+            response.current_question = QuestionResponse.model_validate(question)
+    return response
+
+
+@router.get("/{interview_id}", response_model=InterviewSessionResponse)
+def get_interview(interview_id: UUID, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> InterviewSessionResponse:
     interview = owned_interview(interview_id, user.id, db)
     if interview.status == InterviewStatus.COMPLETED and interview.final_feedback_json is None:
         db.commit()
         background_tasks.add_task(grade_interview, interview.id)
-    return interview
+    return interview_session(interview, db)
 
 
-@router.post("/{interview_id}/start", response_model=InterviewResponse, dependencies=[Depends(check_llm_rate_limit)])
-async def start_interview(interview_id: UUID, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> Interview:
+@router.post("/{interview_id}/start", response_model=InterviewSessionResponse, dependencies=[Depends(check_llm_rate_limit)])
+async def start_interview(interview_id: UUID, background_tasks: BackgroundTasks, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> InterviewSessionResponse | Response:
     interview = owned_interview(interview_id, user.id, db)
     if interview.status not in (InterviewStatus.CREATED, InterviewStatus.IN_PROGRESS):
         raise HTTPException(status_code=409, detail="Interview cannot be started")
     existing_question = db.scalar(select(InterviewQuestion.id).where(InterviewQuestion.interview_id == interview.id).limit(1))
     if existing_question and interview.status == InterviewStatus.IN_PROGRESS:
+        response = interview_session(interview, db)
         db.commit()
         background_tasks.add_task(prepare_interview_questions, interview.id)
-        return interview
+        return response
     no_credits = JSONResponse(
         status_code=402,
         content={"detail": "no_credits", "message": "You've used all your interviews. Buy more to continue."},
@@ -266,7 +276,7 @@ async def start_interview(interview_id: UUID, background_tasks: BackgroundTasks,
     if not claimed.rowcount:
         db.refresh(interview)
         if interview.status == InterviewStatus.IN_PROGRESS:
-            return interview
+            return interview_session(interview, db)
         raise HTTPException(status_code=409, detail="Interview cannot be started")
     try:
         debit_interviews(db, user.id, 1, str(interview.id))
@@ -278,9 +288,11 @@ async def start_interview(interview_id: UUID, background_tasks: BackgroundTasks,
     if not existing_question:
         count = max(1, min(OPENING_QUESTION_COUNT, get_settings().max_interview_questions))
         db.add_all(ready_interview_question(interview, user, db, number) for number in range(1, count + 1))
+    db.flush()
+    response = interview_session(interview, db)
     db.commit()
     background_tasks.add_task(prepare_interview_questions, interview.id)
-    return interview
+    return response
 
 
 def lock_interview(db: Session, interview_id: UUID, *, user_id: UUID | None = None) -> bool:
@@ -336,7 +348,7 @@ async def prepare_interview_questions(interview_id: UUID) -> None:
                                          category=question.category, difficulty=question.difficulty))
                 texts.append(question.question)
             record_ai_usage(db, user_id=interview.user_id, interview_id=interview.id, request_type="question_generation", result=result)
-    except (ValueError, LLMProviderError):
+    except (TimeoutError, ValueError, LLMProviderError):
         logger.info("Using ready interview questions after preparation failed")
     except asyncio.CancelledError:
         if asyncio.current_task().cancelling():
@@ -362,6 +374,7 @@ async def grade_interview(interview_id: UUID) -> None:
     grading_interviews.add(interview_id)
     attempted = set()
     provider_available = True
+    timeout = get_settings().interview_feedback_timeout_seconds
     try:
         service = get_structured_llm_service()
         while True:
@@ -379,14 +392,18 @@ async def grade_interview(interview_id: UUID) -> None:
                     break
                 answer, question = pending
                 user = db.get(User, interview.user_id)
-                context = interviewer_context(interview, user, db, "Evaluate the candidate's answer.")
+                context = interviewer_context(
+                    interview, user, db, "Evaluate the candidate's answer.",
+                    evaluation_turn=question.question_number, quality=answer.quality_signal,
+                )
 
             attempted.add(answer.id)
             try:
-                evaluation, result = await service.evaluate_answer(
-                    question.question_text, answer.answer_text, context, is_code=question.category.casefold() == "coding",
-                )
-            except LLMProviderError:
+                async with asyncio.timeout(timeout):
+                    evaluation, result = await service.evaluate_answer(
+                        question.question_text, answer.answer_text, context, is_code=question.category.casefold() == "coding",
+                    )
+            except (TimeoutError, LLMProviderError):
                 provider_available = False
                 logger.info("Interview grading stopped because the model was unavailable")
                 break
@@ -431,31 +448,31 @@ async def save_final_feedback(interview_id: UUID, *, provider_available: bool) -
             .order_by(InterviewQuestion.question_number)
         ).all()
 
-    final_feedback = fallback_final_feedback([(feedback, answer, question) for answer, question, feedback in answers if feedback])
+    evaluations = [feedback for _, _, feedback in answers if feedback is not None]
+    final_feedback = fallback_final_feedback(evaluations, len(answers))
     result = None
-    if answers and not any(feedback for _, _, feedback in answers):
-        final_feedback.summary = "Your answers were saved, but the interview could not be scored because the analysis service was unavailable."
-    if answers and provider_available:
+    if evaluations and len(evaluations) == len(answers) and provider_available:
         evaluation_payload = json.dumps([
             {
                 "question": question.question_text,
                 "category": question.category,
                 "answer": answer.answer_text[:2500],
-                "feedback": feedback.ai_feedback if feedback else None,
+                "feedback": feedback.ai_feedback,
                 "scores": {
                     "technical": feedback.technical_score,
                     "communication": feedback.communication_score,
                     "relevance": feedback.relevance_score,
-                    "clarity": feedback.clarity_score,
-                    "confidence": feedback.confidence_score,
-                } if feedback else None,
+                    "depth": feedback.clarity_score,
+                    "problem_solving": feedback.confidence_score,
+                },
             }
             for answer, question, feedback in answers
-        ])
+        ], ensure_ascii=False)
         try:
-            final_feedback, result = await get_structured_llm_service().generate_final_feedback(context, evaluation_payload)
-        except (ValueError, LLMProviderError):
-            pass
+            async with asyncio.timeout(get_settings().interview_feedback_timeout_seconds):
+                final_feedback, result = await get_structured_llm_service().generate_final_feedback(context, evaluation_payload)
+        except (TimeoutError, ValueError, LLMProviderError):
+            logger.info("Using answer evaluations for the final interview feedback")
 
     with SessionLocal() as db:
         if not lock_interview(db, interview_id):
@@ -464,7 +481,7 @@ async def save_final_feedback(interview_id: UUID, *, provider_available: bool) -
         if interview.final_feedback_json is not None:
             return
         interview.final_feedback_json = final_feedback.model_dump()
-        interview.overall_score = final_feedback.overall_score
+        interview.overall_score = final_feedback.overall_score if evaluations else None
         if result is not None:
             record_ai_usage(db, user_id=interview.user_id, interview_id=interview.id, request_type="final_feedback", result=result)
         else:
@@ -587,14 +604,16 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
     is_code = question.category.casefold() == "coding"
     answer_kind = "normal" if is_code else classify_answer(answer_text)
     skipped = payload.skipped or not answer_text or answer_kind == "skip"
-    if not skipped and not is_code and normalized_text(answer_text) == normalized_text(question.question_text):
-        raise HTTPException(status_code=422, detail="Please provide a substantive answer before continuing.")
+    if not skipped and not is_code:
+        normalized_answer = normalized_text(answer_text)
+        if not normalized_answer or normalized_answer == normalized_text(question.question_text):
+            raise HTTPException(status_code=422, detail="Please provide a substantive answer before continuing.")
 
     quality = "skipped" if skipped else "normal" if is_code else classify_answer_quality(answer_text)
     question_id, user_id = question.id, user.id
     next_number = question.question_number + 1
     settings = get_settings()
-    followup_answer = "" if skipped or (answer_kind == "give_up" and len(answer_text.split()) < 6) else answer_text
+    followup_answer = "" if skipped or answer_kind == "give_up" else answer_text
     followup = None
     if followup_answer and settings.llm_provider == "groq" and next_number <= settings.max_interview_questions:
         followup = await live_followup(db, interview, user, question, followup_answer)
@@ -627,15 +646,18 @@ async def submit_answer(interview_id: UUID, payload: AnswerCreate, background_ta
         if draft and (draft.category == "Coding") == (next_question.category.casefold() == "coding"):
             next_question.question_text = draft.question
             next_question.category = draft.category
-        elif interview.language == "en":
+        else:
             asked = list(db.scalars(select(InterviewQuestion.question_text).where(
                 InterviewQuestion.interview_id == interview_id, InterviewQuestion.question_number < next_number,
             )))
             title = interview_role(interview, user, db) if next_number == 2 else None
-            role = f"the {title} role" if title else "this role"
+            if interview.language == "hi":
+                role = f"{title} की भूमिका" if title else "इस भूमिका"
+            else:
+                role = f"the {title} role" if title else "this role"
             text = related_question(
                 followup_answer, number=next_number, category=next_question.category,
-                difficulty=interview.difficulty, role=role, asked=asked,
+                difficulty=interview.difficulty, role=role, asked=asked, language=interview.language,
             )
             if text:
                 next_question.question_text = text

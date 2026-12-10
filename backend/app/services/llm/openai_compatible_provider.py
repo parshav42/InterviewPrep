@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import time
 from typing import Any
 
@@ -30,6 +31,18 @@ class OpenAICompatibleProvider:
         self.api_key = api_key
         self.model = model
         self.max_tokens = max_tokens
+
+    @asynccontextmanager
+    async def reuse_connections(self):
+        if self._client is not None:
+            yield
+            return
+        async with httpx.AsyncClient(timeout=self.settings.llm_timeout_seconds) as client:
+            self._client = client
+            try:
+                yield
+            finally:
+                self._client = None
 
     def _endpoint(self, path: str) -> str:
         if not self.base_url:
@@ -93,7 +106,9 @@ class OpenAICompatibleProvider:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=min(self.settings.llm_timeout_seconds, 10.0))
         try:
-            response = await client.get(self._endpoint("/v1/models"), headers=self._headers())
+            response = await client.get(
+                self._endpoint("/v1/models"), headers=self._headers(), timeout=min(self.settings.llm_timeout_seconds, 10.0),
+            )
             return response.is_success and self._model_available(response)
         except (LLMProviderError, httpx.HTTPError, ValueError):
             return False

@@ -8,10 +8,14 @@ class VoiceProcessor extends AudioWorkletProcessor {
     this.phase = 0;
     this.sum = 0;
     this.count = 0;
-    this.port.onmessage = () => {
-      this.flush();
-      this.port.postMessage(null);
-      this.finished = true;
+    this.port.onmessage = ({ data }) => {
+      if (data === 'finish') {
+        this.flush();
+        this.port.postMessage(null);
+        this.finished = true;
+      } else {
+        this.paused = data === 'pause';
+      }
     };
   }
 
@@ -24,7 +28,8 @@ class VoiceProcessor extends AudioWorkletProcessor {
 
   process(inputs) {
     if (this.finished) return false;
-    for (const value of inputs[0][0] || []) {
+    if (this.paused) return true;
+    for (const value of inputs[0]?.[0] || []) {
       this.sum += value;
       this.count += 1;
       this.phase += SAMPLE_RATE;

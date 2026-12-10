@@ -1,22 +1,39 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.responses import Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.staticfiles import StaticFiles
-from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app.api import admin, analytics, auth, interviews, jobs, payments, resumes, users, voice
 from app.core.config import get_settings
 from app.db.database import Base, engine
+from app.services.llm.openai_compatible_provider import OpenAICompatibleProvider
 from app.services.llm.service import get_llm_service
 from app.services.voice_service import GroqTranscriptionProvider
 
 settings = get_settings()
 project_root = Path("/app") if (Path("/app") / "index.html").exists() else Path(__file__).resolve().parents[2]
-app = FastAPI(title="InterviewAI API", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if settings.app_env == "development" and settings.database_url.startswith("sqlite"):
+        Base.metadata.create_all(bind=engine)
+    provider = get_llm_service().provider
+    if isinstance(provider, OpenAICompatibleProvider):
+        async with provider.reuse_connections():
+            yield
+    else:
+        yield
+
+
+app = FastAPI(title="InterviewAI API", version="0.1.0", lifespan=lifespan)
 app.mount("/css", StaticFiles(directory=project_root / "css"), name="css")
 app.mount("/js", StaticFiles(directory=project_root / "js"), name="js")
 app.add_middleware(
@@ -67,12 +84,6 @@ async def security_headers(request: Request, call_next) -> Response:
     if settings.app_env == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
-
-
-@app.on_event("startup")
-def create_development_tables() -> None:
-    if settings.app_env == "development" and settings.database_url.startswith("sqlite"):
-        Base.metadata.create_all(bind=engine)
 
 
 @app.get("/health", tags=["system"])

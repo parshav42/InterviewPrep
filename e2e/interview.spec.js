@@ -16,9 +16,11 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   const pageErrors = [];
   const consoleMessages = [];
   const answerRequests = [];
+  const currentQuestionRequests = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   page.on('console', message => consoleMessages.push(message.text()));
   page.on('request', request => { if (request.url().includes('/answer') && request.method() === 'POST') answerRequests.push(request); });
+  page.on('request', request => { if (request.url().endsWith('/questions/current')) currentQuestionRequests.push(request); });
 
   await page.addInitScript(() => {
     window.__mediaStreams = [];
@@ -69,6 +71,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await expect(page.locator('#interviewer-voice')).toHaveText('Satish Khoche (default)');
   await page.locator('#prepare-interview').click();
   await expect(page.locator('#user-video')).toBeVisible();
+  const camera = await page.locator('#user-video').elementHandle();
   await expect(page.locator('.question-count')).toHaveText('Question 1');
   await expect(page.locator('#interview-welcome')).toContainText(/^Good (morning|afternoon|evening)!/);
   await expect(page.locator('#interview-welcome')).toContainText('Satish Khoche from InterviewAI');
@@ -97,6 +100,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   const recognize = (transcript, isFinal = false) => page.evaluate(({ transcript, isFinal }) => {
     window.__recognition.onresult?.({ resultIndex: 0, results: [{ isFinal, 0: { transcript } }] });
   }, { transcript, isFinal });
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 100)));
   await recognize(answers[0]);
   expect((await clip).ok()).toBeTruthy();
   expect(await page.evaluate(() => window.__acknowledgments || 0)).toBe(0);
@@ -104,10 +108,12 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
     await page.clock.runFor(900);
     await recognize(answers[0]);
   }
+  await page.clock.runFor(300);
   await expect.poll(() => page.evaluate(() => window.__acknowledgments || 0)).toBe(1);
   await recognize('Mm-hmm.', true);
   await expect(page.locator('#live-transcript-text')).toHaveText(answers[0]);
   expect(answerRequests).toHaveLength(0);
+  await page.clock.resume();
 
   for (let index = 0; index < answers.length; index += 1) {
     await expect(page.locator('#stage-status')).toContainText('Listening');
@@ -124,6 +130,8 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
     }
   }
   await expect(page.getByLabel('Write your code')).toBeVisible();
+  expect(await camera.evaluate(video => video === document.querySelector('#user-video'))).toBe(true);
+  expect(currentQuestionRequests).toHaveLength(0);
   await expect(page.locator('#interview-welcome')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__ttsTexts.length)).toBe(3);
   const spokenQuestions = await page.evaluate(() => window.__ttsTexts);
@@ -141,6 +149,7 @@ test('fake-media authenticated interview flow', async ({ page, request }) => {
   await page.getByRole('button', { name: 'History', exact: true }).click();
   await page.getByRole('button', { name: 'Resume interview' }).click();
   await expect(page.locator('.question-count')).toHaveText('Question 4');
+  expect(currentQuestionRequests).toHaveLength(0);
   await expect(page.locator('#interview-welcome')).toHaveCount(0);
   const speech = await resumedAudio;
   expect(speech.ok()).toBeTruthy();
@@ -391,6 +400,60 @@ test('typed fallback, deadline, and practice data removal', async ({ page, reque
   await expect(page.getByText('Practice data removed')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
   await expect(page.getByText('No resume uploaded')).toBeVisible();
+});
+
+test('a pending microphone prompt does not block playback or retrying a saved typed answer', async ({ page, request }) => {
+  const email = `e2e-pending-mic-${Date.now()}@example.com`;
+  expect((await request.post('/api/auth/register', { data: { email, password, full_name: 'Browser Candidate' } })).status()).toBe(201);
+  const headers = await loginSession(page.request, email);
+  const resume = await (await request.post('/api/resumes/upload', { headers, multipart: {
+    file: { name: 'resume.pdf', mimeType: 'application/pdf', buffer: pdfFixture() },
+  } })).json();
+  const interview = await (await request.post('/api/interviews', { headers, data: {
+    resume_id: resume.id, interview_type: 'HR', difficulty: 'Beginner', duration_target_minutes: 5,
+  } })).json();
+  expect((await request.post(`/api/interviews/${interview.id}/start`, { headers })).ok()).toBeTruthy();
+
+  await page.addInitScript(() => {
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = constraints => constraints.audio ? new Promise(resolve => {
+      window.__allowMicrophone = async () => {
+        const stream = await original(constraints);
+        resolve(stream);
+        window.__lateMicrophone = stream;
+      };
+    }) : original(constraints);
+    window.speechSynthesis.speak = utterance => setTimeout(() => { utterance.onstart?.(); utterance.onend?.(); }, 50);
+  });
+  const payloads = [];
+  const savedAnswers = [];
+  await page.route('**/api/interviews/*/answer', async route => {
+    payloads.push(route.request().postDataJSON());
+    const response = await route.fetch();
+    expect(response.ok()).toBeTruthy();
+    const answer = await response.json();
+    savedAnswers.push(answer.answer_id);
+    if (savedAnswers.length === 1) {
+      await route.fulfill({ status: 502, json: { detail: 'Response lost after saving.' } });
+    } else {
+      await route.fulfill({ response });
+    }
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume interview' }).click();
+  await expect(page.locator('#stage-status')).toHaveText('Waiting for microphone access…');
+  await page.getByRole('button', { name: 'Type answer' }).click();
+  await page.getByLabel('Type your response').fill('Python.');
+  await page.evaluate(() => window.__allowMicrophone());
+  await expect.poll(() => page.evaluate(() => window.__lateMicrophone?.getAudioTracks()[0].readyState)).toBe('ended');
+  await expect(page.getByLabel('Type your response')).toHaveValue('Python.');
+  await page.locator('#manual-answer-submit').click();
+  await expect(page.locator('.question-count')).toHaveText('Question 2');
+  expect(payloads).toHaveLength(2);
+  expect(payloads[0]).toEqual(payloads[1]);
+  expect(savedAnswers[0]).toBe(savedAnswers[1]);
 });
 
 test('Hindi interview displays the spoken draft while the candidate is answering', async ({ page, request }) => {

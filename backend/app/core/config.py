@@ -115,6 +115,7 @@ class Settings(BaseSettings):
     audio_retention_days: int = 7
     max_interview_questions: int = 10
     interview_followup_timeout_seconds: float = Field(default=1.7, ge=0.1, le=5)
+    interview_feedback_timeout_seconds: float = Field(default=20, ge=0.1, le=120)
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""

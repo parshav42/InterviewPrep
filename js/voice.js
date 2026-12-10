@@ -1,7 +1,9 @@
-import { voiceApi } from './api.js?v=workspace-17';
+import { voiceApi } from './api.js?v=workspace-18';
 
-const SPEECH_TAIL_DELAY_MS = 500;
+const SPEECH_TAIL_DELAY_MS = 280;
 const SPEECH_START_TIMEOUT_MS = 2500;
+const QUESTION_AUDIO_REQUEST_TIMEOUT_MS = 5000;
+const RECORDING_FINALIZE_TIMEOUT_MS = 1500;
 const MAX_RECORDING_MS = 120000;
 const SPEECH_SAMPLE_MS = 50;
 const MIN_SPEECH_FRAMES = 4;
@@ -31,7 +33,11 @@ export class BrowserTextToSpeechProvider {
   }
 
   get available() {
-    return !this.preferServer || typeof window.Audio === 'function';
+    return this.browserAvailable || typeof window.Audio === 'function';
+  }
+
+  get browserAvailable() {
+    return Boolean(this.synthesis && window.SpeechSynthesisUtterance);
   }
 
   async serverSpeak(text, playbackId, { onStart, onEnd, onError, questionId, interviewId }) {
@@ -46,8 +52,8 @@ export class BrowserTextToSpeechProvider {
       if (this.cachedSpeech?.text !== text) {
         this.request = new AbortController();
         const timeout = setTimeout(() => {
-          if (isCurrent()) this.request.abort();
-        }, 20000);
+          if (isCurrent()) this.request?.abort();
+        }, QUESTION_AUDIO_REQUEST_TIMEOUT_MS);
         try {
           const blob = await voiceApi.synthesize(text, { questionId, interviewId, language: this.language, signal: this.request.signal });
           if (!isCurrent()) return;
@@ -63,9 +69,10 @@ export class BrowserTextToSpeechProvider {
       audio.onended = () => {
         if (!isCurrent()) return;
         this.releaseAudio();
-        this.endTimer = setTimeout(() => onEnd?.(), SPEECH_TAIL_DELAY_MS);
+        onEnd?.();
       };
       audio.onerror = () => onFailure(new Error('Your browser could not play the question audio.'));
+      this.startTimer = setTimeout(() => onFailure(new Error('Question audio did not start.')), SPEECH_START_TIMEOUT_MS);
       await audio.play();
     } catch (error) {
       onFailure(error);
@@ -73,40 +80,63 @@ export class BrowserTextToSpeechProvider {
   }
 
   speak(text, callbacks = {}) {
-    this.stop();
-    const playbackId = this.playbackId;
-    if (this.preferServer) return this.serverSpeak(text, playbackId, callbacks);
-
-    const isCurrent = () => this.playbackId === playbackId && !this.preferServer;
-    const fallback = () => {
-      if (!isCurrent()) return;
-      this.preferServer = true;
-      clearTimeout(this.startTimer);
-      this.synthesis.cancel();
-      this.serverSpeak(text, playbackId, callbacks);
+    const canUseServer = typeof window.Audio === 'function';
+    const play = (useServer, canFallback) => {
+      this.stop();
+      const playbackId = this.playbackId;
+      const isCurrent = () => this.playbackId === playbackId;
+      let started = false;
+      const onError = error => {
+        if (!isCurrent()) return;
+        if (canFallback && !started) {
+          this.preferServer = !useServer;
+          play(!useServer, false);
+        } else {
+          this.stop();
+          callbacks.onError?.(error);
+        }
+      };
+      const onStart = () => {
+        if (!isCurrent() || started) return;
+        started = true;
+        clearTimeout(this.startTimer);
+        this.playbackTimer = setTimeout(
+          () => onError(new Error('Question audio stopped responding.')),
+          Math.min(45000, Math.max(8000, text.length * 100)),
+        );
+        callbacks.onStart?.();
+      };
+      const onEnd = () => {
+        if (!isCurrent()) return;
+        clearTimeout(this.startTimer);
+        clearTimeout(this.playbackTimer);
+        this.endTimer = setTimeout(() => { if (isCurrent()) callbacks.onEnd?.(); }, SPEECH_TAIL_DELAY_MS);
+      };
+      if (useServer) {
+        this.serverSpeak(text, playbackId, { ...callbacks, onStart, onEnd, onError });
+      } else {
+        this.browserSpeak(text, { onStart, onEnd, onError });
+      }
     };
+    const useServer = canUseServer && (this.preferServer || !this.browserAvailable);
+    play(useServer, useServer ? this.browserAvailable : canUseServer);
+  }
+
+  browserSpeak(text, { onStart, onEnd, onError }) {
     try {
       const utterance = new SpeechSynthesisUtterance(text);
       const voice = this.synthesis.getVoices().find(item => item.lang?.toLowerCase().startsWith(this.language));
-      if (this.language === 'hi' && !voice) return fallback();
+      if (this.language === 'hi' && !voice) throw new Error('A Hindi voice is unavailable.');
       utterance.lang = voice?.lang || 'en-US';
       if (voice) utterance.voice = voice;
       utterance.rate = text.length > 180 ? 0.91 : 0.98;
-      utterance.onstart = () => {
-        if (!isCurrent()) return;
-        clearTimeout(this.startTimer);
-        callbacks.onStart?.();
-      };
-      utterance.onend = () => {
-        if (!isCurrent()) return;
-        clearTimeout(this.startTimer);
-        this.endTimer = setTimeout(() => callbacks.onEnd?.(), SPEECH_TAIL_DELAY_MS);
-      };
-      utterance.onerror = fallback;
-      this.startTimer = setTimeout(fallback, SPEECH_START_TIMEOUT_MS);
+      utterance.onstart = onStart;
+      utterance.onend = onEnd;
+      utterance.onerror = () => onError(new Error('Browser speech synthesis failed.'));
+      this.startTimer = setTimeout(() => onError(new Error('Browser speech synthesis did not start.')), SPEECH_START_TIMEOUT_MS);
       this.synthesis.speak(utterance);
-    } catch {
-      fallback();
+    } catch (error) {
+      onError(error);
     }
   }
 
@@ -125,6 +155,7 @@ export class BrowserTextToSpeechProvider {
   stop() {
     this.playbackId += 1;
     clearTimeout(this.startTimer);
+    clearTimeout(this.playbackTimer);
     clearTimeout(this.endTimer);
     this.request?.abort();
     this.request = null;
@@ -223,7 +254,7 @@ class LiveTranscription {
   async prepare(context, source) {
     if (!context.audioWorklet || !window.AudioWorkletNode || !window.WebSocket || context.sampleRate < 16000) return;
     try {
-      await context.audioWorklet.addModule(new URL('./voice-processor.js?v=2', import.meta.url));
+      await context.audioWorklet.addModule(new URL('./voice-processor.js?v=3', import.meta.url));
       if (this.closed) return;
       const node = this.node = new AudioWorkletNode(context, 'voice-processor', {
         channelCount: 1, channelCountMode: 'explicit',
@@ -232,6 +263,7 @@ class LiveTranscription {
       node.port.onmessage = ({ data }) => this.sendAudio(data);
       node.connect(context.destination);
       source.connect(node);
+      if (this.paused) node.port.postMessage('pause');
     } catch {
       this.stop();
     }
@@ -267,6 +299,7 @@ class LiveTranscription {
   }
 
   sendAudio(data) {
+    if (this.closed) return;
     const socket = this.socket;
     if (!socket) {
       // Keep the start of speech while waiting for the microphone activity detector.
@@ -279,6 +312,11 @@ class LiveTranscription {
     } else {
       this.stop();
     }
+  }
+
+  setPaused(paused) {
+    this.paused = paused;
+    this.node?.port.postMessage(paused ? 'pause' : 'resume');
   }
 
   finish() {
@@ -332,7 +370,7 @@ export class RecordedSpeechProvider {
       recorder.onerror = () => {
         failed = true;
         resolve(null);
-        if (this.recorder === recorder) onError();
+        if (this.recorder === recorder && !this.finishing) onError();
       };
     });
     recorder.start();
@@ -421,12 +459,14 @@ export class RecordedSpeechProvider {
     clearTimeout(this.limitTimer);
     this.remainingMs -= performance.now() - this.recordingStartedAt;
     this.recorder.pause();
+    this.liveTranscription?.setPaused(true);
   }
 
   resume() {
     if (this.recorder?.state !== 'paused') return;
     this.lastSpeechAt = performance.now();
     this.recorder.resume();
+    this.liveTranscription?.setPaused(false);
     this.armLimit();
   }
 
@@ -436,15 +476,20 @@ export class RecordedSpeechProvider {
     this.finishing = true;
     clearInterval(this.activityTimer);
     clearTimeout(this.limitTimer);
+    clearTimeout(this.contextTimer);
     const liveResult = this.liveTranscription?.finish();
     const finishedRecording = this.finished;
     const speechStartMs = this.speechStartMs;
     if (recorder.state !== 'inactive') recorder.stop();
-    const recording = await finishedRecording;
+    let deadline;
+    const recording = await Promise.race([
+      finishedRecording,
+      new Promise(resolve => { deadline = setTimeout(() => resolve(null), RECORDING_FINALIZE_TIMEOUT_MS); }),
+    ]).finally(() => clearTimeout(deadline));
     if (this.recorder !== recorder) return null;
     this.recorder = null;
     const liveStream = this.liveTranscription;
-    liveResult?.then(() => {
+    Promise.resolve(liveResult).then(() => {
       if (this.liveTranscription === liveStream) this.stopMonitoring();
     });
     return { recording, liveResult, speechStartMs };
@@ -534,7 +579,10 @@ export class BrowserSpeechToTextProvider {
     this.recognition.onstart = null;
     this.recognition.onend = null;
     this.recognition.onerror = null;
-    try { this.recognition.stop(); } catch (error) { /* already stopped */ }
+    try {
+      if (this.recognition.abort) this.recognition.abort();
+      else this.recognition.stop();
+    } catch { /* already stopped */ }
     this.recognition = null;
   }
 }

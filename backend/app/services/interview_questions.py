@@ -1,7 +1,7 @@
 import re
 
 from app.core.config import InterviewLanguage
-from app.services.llm.interview_prompts import interview_format
+from app.services.llm.interview_prompts import interview_format, normalized_text
 
 
 OPENING_QUESTIONS = (
@@ -130,6 +130,15 @@ ANSWER_TOPICS = {
     "production reliability": r"production services?|reliability|unreliable services?",
     "teamwork": r"teamwork|teammates?|collaboration",
 }
+HINDI_ANSWER_TOPICS = {
+    "machine learning": ("मशीन लर्निंग", r"मशीन लर्निंग|मॉडल ट्रेनिंग"),
+    "event queues": ("इवेंट क्यू", r"(?:इवेंट )?क्यू|काफ्का"),
+    "database work": ("डेटाबेस", r"डेटाबेस|एस क्यू एल"),
+    "API work": ("API", r"एपीआई|ए पी आई"),
+    "testing": ("टेस्टिंग", r"टेस्टिंग|यूनिट टेस्ट|इंटीग्रेशन टेस्ट"),
+    "production reliability": ("सिस्टम की विश्वसनीयता", r"विश्वसनीयता|प्रोडक्शन सर्विस"),
+    "teamwork": ("टीमवर्क", r"टीमवर्क|टीम के साथ"),
+}
 SPECIFIC_EXPERIENCE = re.compile(r"\bi (?:built|created|designed|developed|implemented|led|tested|worked on|wrote)\b", re.IGNORECASE)
 
 CODING_FOLLOWUPS = {
@@ -161,6 +170,23 @@ FOLLOWUP_PROBES = {
         "what would you do differently in a similar situation?",
     ),
 }
+HINDI_FOLLOWUP_PROBES = {
+    "technical": (
+        "उस काम में आपने कौन-सा तकनीकी फ़ैसला लिया?",
+        "आपने कैसे जाँचा कि आपका तरीका काम कर रहा था?",
+        "दोबारा वही काम करना पड़े तो आप क्या बदलेंगे?",
+    ),
+    "hr": (
+        "उस अनुभव से सीखा कौन-सा कौशल इस भूमिका में काम आएगा?",
+        "उस अनुभव से आपको किस तरह का काम पसंद है, इस बारे में क्या पता चला?",
+        "आपने दूसरों को अपने काम की प्रगति कैसे बताई?",
+    ),
+    "behavioral": (
+        "उस स्थिति में आपने खुद क्या किया?",
+        "आपके काम का क्या असर हुआ?",
+        "ऐसी स्थिति फिर आए तो आप क्या अलग करेंगे?",
+    ),
+}
 
 
 def ready_question(
@@ -170,10 +196,12 @@ def ready_question(
         if 1 <= number <= OPENING_QUESTION_COUNT:
             return "HR", HINDI_OPENINGS[number - 1].format(role=role)
         category = interview_format(interview_type)
+        index = number - 3
         if category == "mixed":
-            category = ("technical", "hr", "behavioral")[(number - 3) % 3]
+            index, offset = divmod(index, 3)
+            category = ("technical", "hr", "behavioral")[offset]
         questions = {"technical": HINDI_TECHNICAL, "hr": HINDI_HR, "behavioral": HINDI_BEHAVIORAL}[category]
-        text = questions[(number - 3) % len(questions)]
+        text = questions[index % len(questions)]
         return {"technical": "Technical", "hr": "HR", "behavioral": "Behavioral"}[category], text.format(role=role)
     if 1 <= number <= OPENING_QUESTION_COUNT:
         return "HR", OPENING_QUESTIONS[number - 1].format(role=role)
@@ -186,10 +214,27 @@ def ready_question(
 
 def related_question(
     answer: str, *, number: int, category: str, difficulty: str, role: str, asked: list[str],
+    language: InterviewLanguage = "en",
 ) -> str | None:
-    topic = next((label for label, pattern in ANSWER_TOPICS.items() if re.search(rf"\b(?:{pattern})\b", answer, re.IGNORECASE)), None)
-    reference = f"You mentioned {topic}. " if topic else ""
+    candidate_text = f" {normalized_text(answer)} "
+    topic = next((
+        label for label, pattern in ANSWER_TOPICS.items()
+        if re.search(rf" (?:{pattern}) ", candidate_text)
+        or (language == "hi" and re.search(rf" (?:{HINDI_ANSWER_TOPICS[label][1]}) ", candidate_text))
+    ), None)
     category = category.casefold()
+    if language == "hi":
+        if number == 2 and not topic:
+            return f"आपने अभी जो बताया, उससे जुड़ा एक अनुभव साझा कीजिए जिसने आपको {role} के लिए तैयार किया।"
+        if not topic:
+            return None
+        reference = f"आपने {HINDI_ANSWER_TOPICS[topic][0]} का ज़िक्र किया। "
+        probes = HINDI_FOLLOWUP_PROBES.get(category, ())
+        if category == "technical" and difficulty.casefold() == "advanced":
+            probes = ("उस काम में किन विकल्पों के बीच फ़ैसला करना सबसे मुश्किल था?", *probes)
+        return next((reference + probe for probe in probes if not any(text.endswith(probe) for text in asked)), None)
+
+    reference = f"You mentioned {topic}. " if topic else ""
     if category == "coding":
         task = CODING_FOLLOWUPS.get(topic)
         if task and not any(text.endswith(task) for text in asked):
@@ -202,12 +247,12 @@ def related_question(
             return f"{reference}Could you walk me through one experience in that area that prepared you for {role}?"
         return f"Building on what you just shared, could you walk me through one experience that prepared you for {role}?"
 
+    if not topic:
+        return None
     probes = FOLLOWUP_PROBES.get(category, ())
     if category == "technical" and difficulty.casefold() == "advanced":
         probes = ("what was the hardest trade-off you had to make?", *probes)
     for probe in probes:
         if not any(text.casefold().endswith(probe) for text in asked):
-            if topic:
-                return reference + probe[0].upper() + probe[1:]
-            return "Thinking about what you just shared, " + probe
+            return reference + probe[0].upper() + probe[1:]
     return None

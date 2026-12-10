@@ -1,9 +1,16 @@
 import re
+from unicodedata import category, normalize
 
 from app.core.config import DEFAULT_INTERVIEWER_NAME
 
 
 INTERVIEWER_IDENTITY = f"{DEFAULT_INTERVIEWER_NAME} from InterviewAI"
+
+def normalized_text(value: str) -> str:
+    return " ".join(
+        "".join(char.lower() if char.isalnum() or category(char).startswith("M") else " " for char in normalize("NFC", value)).split()
+    )
+
 
 INTERVIEW_FORMATS = {
     "technical": (

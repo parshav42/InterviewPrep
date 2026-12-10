@@ -150,12 +150,12 @@ export const jobApi = {
 };
 
 export const interviewApi = {
-  create: payload => api('/api/interviews', { method: 'POST', body: JSON.stringify(payload) }),
-  start: id => api(`/api/interviews/${id}/start`, { method: 'POST' }),
-  currentQuestion: id => api(`/api/interviews/${id}/questions/current`),
-  answer: (id, payload) => api(`/api/interviews/${id}/answer`, { method: 'POST', body: JSON.stringify(payload) }),
-  end: id => api(`/api/interviews/${id}/end`, { method: 'POST' }),
-  get: id => api(`/api/interviews/${id}`),
+  create: (payload, signal) => api('/api/interviews', { method: 'POST', body: JSON.stringify(payload), signal }),
+  start: (id, signal) => api(`/api/interviews/${id}/start`, { method: 'POST', signal }),
+  currentQuestion: (id, signal) => api(`/api/interviews/${id}/questions/current`, { signal }),
+  answer: (id, payload, signal) => api(`/api/interviews/${id}/answer`, { method: 'POST', body: JSON.stringify(payload), signal }),
+  end: (id, signal) => api(`/api/interviews/${id}/end`, { method: 'POST', signal }),
+  get: (id, signal) => api(`/api/interviews/${id}`, { signal }),
   history: () => api('/api/interviews'),
-  feedback: id => api(`/api/interviews/${id}/feedback`)
+  feedback: (id, signal) => api(`/api/interviews/${id}/feedback`, { signal })
 };

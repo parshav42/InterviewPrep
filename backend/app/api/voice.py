@@ -171,7 +171,9 @@ async def transcribe(
         if provider.available:
             pcm = await run_in_threadpool(VoskSpeechProvider.decode_audio, recording, AUDIO_FORMATS[content_type], speech_start_ms)
             try:
-                return {"text": await provider.transcribe_pcm(pcm, language)}
+                text = await provider.transcribe_pcm(pcm, language)
+                if text:
+                    return {"text": text}
             except httpx.HTTPStatusError as error:
                 logger.warning("Groq transcription failed with status %s", error.response.status_code)
             except (TimeoutError, httpx.HTTPError, ValueError) as error:
@@ -255,6 +257,7 @@ async def synthesize(
     settings = get_settings()
     language = request.language if request else "en"
     cloud_speech = cloud_speech_text(request, user.id, db) if request else None
+    db.rollback()
     if cloud_speech:
         cloud_text, interviewer_voice, language = cloud_speech
         provider = ElevenLabsTextToSpeechProvider(settings, interviewer_voice)

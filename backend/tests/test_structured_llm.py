@@ -74,6 +74,28 @@ async def test_interview_prompt_uses_selected_format_and_level(format_name, cate
 
 
 @pytest.mark.asyncio
+async def test_hindi_followup_checks_the_exact_answer_detail():
+    class HindiProvider(FakeProvider):
+        async def generate(self, messages, **kwargs):
+            return LLMResult(text=json.dumps({
+                "question": "जाल की मरम्मत करते समय आपने कौन-सी सावधानी बरती?",
+                "category": "Technical",
+                "difficulty": "Intermediate",
+                "answer_detail": "जाल",
+            }, ensure_ascii=False))
+
+    service = StructuredLLMService(HindiProvider())
+    question, _ = await service.generate_live_followup(
+        "Interview language: Hindi", answer="मैंने जाल की मरम्मत की।", interview_type="Technical", difficulty="Intermediate",
+    )
+    assert question.question.startswith("जाल")
+    with pytest.raises(ValueError, match="detail from the latest answer"):
+        await service.generate_live_followup(
+            "Interview language: Hindi", answer="मैंने जेल की मरम्मत की।", interview_type="Technical", difficulty="Intermediate",
+        )
+
+
+@pytest.mark.asyncio
 async def test_resume_analysis_prompt_requests_friendly_grounded_improvements():
     provider = ResumePromptProvider()
     profile, _ = await StructuredLLMService(provider).analyze_resume("Built a Python API.")

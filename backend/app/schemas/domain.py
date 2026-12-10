@@ -136,6 +136,10 @@ class QuestionResponse(BaseModel):
         return "code" if self.category.casefold() == "coding" else "speech"
 
 
+class InterviewSessionResponse(InterviewResponse):
+    current_question: QuestionResponse | None = None
+
+
 class AnswerResponse(FeedbackResponse):
     feedback_pending: bool = False
     next_question: QuestionResponse | None = None

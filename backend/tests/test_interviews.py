@@ -34,13 +34,16 @@ def test_interview_ownership_and_flow(client):
     assert datetime.fromisoformat(started.json()["expires_at"]).tzinfo is not None
     questions = client.get(f"/api/interviews/{interview['id']}/questions/current", headers=owner)
     assert questions.status_code == 200
+    assert started.json()["current_question"] == questions.json()
     question_text = questions.json()["question_text"]
     assert client.post(f"/api/interviews/{interview['id']}/answer", headers=owner, json={"question_id": questions.json()["id"], "answer_text": question_text}).status_code == 422
     feedback = client.post(f"/api/interviews/{interview['id']}/answer", headers=owner, json={"question_id": questions.json()["id"], "answer_text": "I would explain the design and measure the outcome."})
     assert feedback.status_code == 200
     assert feedback.json()["feedback_pending"] is True
     assert client.get(f"/api/interviews/{interview['id']}/feedback", headers=owner).json()[0]["technical_score"] > 0
-    assert client.get(f"/api/interviews/{interview['id']}", headers=owner).status_code == 200
+    resumed = client.get(f"/api/interviews/{interview['id']}", headers=owner)
+    assert resumed.status_code == 200
+    assert resumed.json()["current_question"] == feedback.json()["next_question"]
 
 
 def test_end_interview_succeeds_first_time(client):
@@ -202,6 +205,46 @@ def test_question_cap_completes_interview_and_persists_final_feedback(client, mo
     assert completed["final_feedback_json"]["summary"]
     assert client.get(f"/api/interviews/{interview_id}/questions/current", headers=owner).status_code == 204
     assert len(client.get(f"/api/interviews/{interview_id}/feedback", headers=owner).json()) == 3
+
+
+@pytest.mark.parametrize("has_evaluation", [False, True])
+def test_feedback_timeout_preserves_saved_answers(client, monkeypatch, has_evaluation):
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "max_interview_questions", 2)
+    monkeypatch.setattr(settings, "interview_feedback_timeout_seconds", 0.1)
+    original = StructuredLLMService.evaluate_answer
+
+    async def evaluate(self, question, answer, context, **kwargs):
+        if has_evaluation and answer == "I designed an API and measured its performance.":
+            return await original(self, question, answer, context, **kwargs)
+        await asyncio.sleep(10)
+        pytest.fail("A stalled evaluation should be cancelled")
+
+    monkeypatch.setattr(StructuredLLMService, "evaluate_answer", evaluate)
+    owner = auth_headers(client, "feedback-timeout@example.com")
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
+    interview = client.post("/api/interviews", headers=owner, json={
+        "resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate", "duration_target_minutes": 15,
+    }).json()
+    path = f"/api/interviews/{interview['id']}"
+    question = client.post(f"{path}/start", headers=owner).json()["current_question"]
+    for text in ("I designed an API and measured its performance.", "I compared alternatives and tested them under load."):
+        saved = client.post(f"{path}/answer", headers=owner, json={"question_id": question["id"], "answer_text": text})
+        assert saved.status_code == 200
+        question = saved.json()["next_question"]
+    final = client.get(path, headers=owner).json()
+    assert final["status"] == "COMPLETED"
+    if has_evaluation:
+        assert final["overall_score"] > 0
+        assert "1 of your 2 submitted answers" in final["final_feedback_json"]["summary"]
+        assert final["final_feedback_json"]["strengths"]
+    else:
+        assert final["overall_score"] is None
+        assert "Your answers were saved" in final["final_feedback_json"]["summary"]
+    with SessionLocal() as db:
+        assert db.query(Answer).count() == 2
 
 
 def test_interview_asks_multiple_questions(client, monkeypatch):
@@ -431,6 +474,9 @@ def test_answer_quality_signal_classification():
     assert classify_answer("next question") == "skip"
     assert classify_answer("Can we move on to the next question?") == "skip"
     assert classify_answer("I pass requests to workers and test each failure mode.") == "normal"
+    assert classify_answer("I don't know why it failed, so I checked the logs.") == "normal"
+    assert classify_answer("मुझे नहीं पता।") == "give_up"
+    assert classify_answer("अगला सवाल।") == "skip"
     assert classify_answer("") == "empty"
     assert classify_answer_quality("I don't know") == "vague"
     assert classify_answer_quality("I would explain the design and share the measurable outcome.") == "strong"
