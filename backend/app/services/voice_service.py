@@ -65,18 +65,29 @@ class VoskTranscription:
 
         model = get_speech_model(speech_model_dir(get_settings(), language))
         self.recognizer = KaldiRecognizer(model, SAMPLE_RATE)
+        self.recognizer.SetWords(True)
         self.segments: list[str] = []
+        self.word_confidences: list[float] = []
+
+    def add_segment(self, payload: str) -> None:
+        result = json.loads(payload)
+        self.segments.append(result["text"])
+        self.word_confidences.extend(word["conf"] for word in result.get("result", []))
+
+    @property
+    def confidence(self) -> float | None:
+        return sum(self.word_confidences) / len(self.word_confidences) if self.word_confidences else None
 
     def accept(self, pcm: bytes, *, preview: bool = False) -> str | None:
         if self.recognizer.AcceptWaveform(pcm):
-            self.segments.append(json.loads(self.recognizer.Result())["text"])
+            self.add_segment(self.recognizer.Result())
         if preview:
             partial = json.loads(self.recognizer.PartialResult())["partial"]
             return " ".join(segment for segment in [*self.segments, partial] if segment)
         return None
 
     def finish(self) -> str:
-        self.segments.append(json.loads(self.recognizer.FinalResult())["text"])
+        self.add_segment(self.recognizer.FinalResult())
         return " ".join(segment for segment in self.segments if segment)
 
 
@@ -133,12 +144,16 @@ class GroqTranscriptionProvider:
             wav_file.setframerate(SAMPLE_RATE)
             wav_file.writeframes(pcm)
         timeout = GROQ_TRANSCRIPTION_TIMEOUT_SECONDS
+        options = {"model": "whisper-large-v3-turbo", "response_format": "json", "language": language, "temperature": "0"}
+        if language == "hi":
+            options["model"] = "whisper-large-v3"
+            options["prompt"] = "हिंदी में इंटरव्यू की बातचीत जिसमें अंग्रेज़ी के तकनीकी शब्द भी बोले गए हैं। English terms keep their original spelling."
         async with asyncio.timeout(timeout), httpx.AsyncClient(timeout=timeout, transport=self.transport) as client:
             response = await client.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 files={"file": ("answer.wav", audio.getvalue(), "audio/wav")},
-                data={"model": "whisper-large-v3-turbo", "response_format": "json", "language": language, "temperature": "0"},
+                data=options,
             )
             response.raise_for_status()
         payload = response.json()

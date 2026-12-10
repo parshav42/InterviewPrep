@@ -82,7 +82,7 @@ Set `ELEVENLABS_API_KEY` and the voice IDs in the Render or Railway backend serv
 
 The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. The backend sends spoken interview text to ElevenLabs and uses eSpeak NG if the request fails. Candidate microphone audio follows the existing transcription path. [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
 
-If the live stream cannot return a transcript, the app can recover the answer from the recording. Set `GROQ_TRANSCRIPTION_ENABLED=true` and `GROQ_API_KEY` to use multilingual Groq transcription for that recovery path, with Vosk as the local fallback. Open `/health/voice` to check which provider the deployment has selected for recordings. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
+Set `GROQ_TRANSCRIPTION_ENABLED=true` on a backend with `GROQ_API_KEY` to refine recorded answers with Groq while the live stream finishes. Recorded Hindi answers use Whisper Large v3 to better handle Hindi and English technical terms. When the live stream returns an uncertain or incomplete transcript, the app offers the draft for review. Open `/health/voice` to check the configured provider for recordings. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
 
 If Vercel hosts the frontend separately, deploy the updated frontend as well.
 

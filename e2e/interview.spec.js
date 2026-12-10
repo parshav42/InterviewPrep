@@ -226,7 +226,6 @@ test('question playback and microphone recording recover from browser speech fai
   let liveConnections = 0;
   let liveAvailable = false;
   let releaseSlowUpload;
-  let releaseTimedOutUpload;
   let sendPreview;
   await page.routeWebSocket('**/api/voice/transcribe/live', socket => {
     liveConnections += 1;
@@ -238,20 +237,13 @@ test('question playback and microphone recording recover from browser speech fai
     socket.onMessage(message => {
       if (message === 'finish') {
         const turn = liveConnections;
-        if (turn > 3) {
-          socket.close();
-          return;
+        if (turn === 2) {
+          socket.send(JSON.stringify({ text: liveAnswer, confidence: 0.95 }));
+        } else if (turn === 3) {
+          socket.send(JSON.stringify({ processed_bytes: 16000 }));
+        } else if (turn === 4) {
+          socket.send(JSON.stringify({ text: 'I write down what we agreed', confidence: 0.55 }));
         }
-        let bytes = 0;
-        const progress = setInterval(() => {
-          bytes += 16000;
-          socket.send(JSON.stringify({ processed_bytes: bytes }));
-        }, 1100);
-        setTimeout(() => {
-          clearInterval(progress);
-          if (turn === 3) socket.close();
-          else socket.send(JSON.stringify({ text: liveAnswer }));
-        }, turn === 3 ? 6200 : 9200);
       } else liveChunks.push(message);
     });
   });
@@ -261,11 +253,6 @@ test('question playback and microphone recording recover from browser speech fai
       await route.fulfill({ status: 503, json: { detail: 'Could not transcribe your recording. Please retry.' } });
     } else {
       if (audioUploads.length === 3) await new Promise(resolve => { releaseSlowUpload = resolve; });
-      if (audioUploads.length === 4) {
-        await new Promise(resolve => { releaseTimedOutUpload = resolve; });
-        await route.abort();
-        return;
-      }
       await route.fulfill({ json: { text: answer } });
     }
   });
@@ -336,8 +323,7 @@ test('question playback and microphone recording recover from browser speech fai
   await expect.poll(() => liveConnections).toBe(3);
   await page.evaluate(() => { window.__speakingIntoMic = false; });
   await expect.poll(() => Boolean(releaseSlowUpload)).toBe(true);
-  expect(await page.evaluate(() => performance.now() - window.__recordingStoppedAt)).toBeGreaterThan(5000);
-  await page.clock.fastForward(10000);
+  expect(await page.evaluate(() => performance.now() - window.__recordingStoppedAt)).toBeLessThan(5000);
   await expect(page.locator('#stage-status')).toHaveText('Transcribing the saved recording…');
   const recoveredAnswer = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
   releaseSlowUpload();
@@ -352,21 +338,18 @@ test('question playback and microphone recording recover from browser speech fai
   sendPreview(savedPreview);
   await expect(page.locator('#live-transcript-text')).toHaveText(savedPreview);
   await page.evaluate(() => { window.__speakingIntoMic = false; });
-  await expect.poll(() => Boolean(releaseTimedOutUpload)).toBe(true);
-  await page.clock.fastForward(15100);
   await expect(page.locator('#stage-status')).toHaveText('Your transcript is ready to review.');
   await expect(page.locator('#live-transcript-text')).toHaveText(savedPreview);
-  await page.getByRole('button', { name: 'Type answer' }).click();
+  await page.getByRole('button', { name: 'Edit transcript' }).click();
   const manualAnswer = 'I write down what the team agreed to and follow up when the work is done.';
   await expect(page.getByLabel('Type your response')).toHaveValue(savedPreview);
   await page.getByLabel('Type your response').fill(manualAnswer);
-  releaseTimedOutUpload();
   const typed = page.waitForResponse(response => response.url().endsWith('/answer') && response.request().method() === 'POST');
   await page.locator('#manual-answer-submit').click();
   const typedResponse = await typed;
   expect(typedResponse.ok(), await typedResponse.text()).toBeTruthy();
   expect(typedResponse.request().postDataJSON().answer_text).toBe(manualAnswer);
-  expect(audioUploads).toHaveLength(4);
+  expect(audioUploads).toHaveLength(3);
 });
 
 test('typed fallback, deadline, and practice data removal', async ({ page, request }) => {
@@ -440,6 +423,59 @@ test('Hindi interview displays the spoken draft while the candidate is answering
   }), draft);
   await expect(page.locator('#live-transcript-text')).toHaveText(draft);
   await expect(page.locator('.question-count')).toHaveText('Question 1');
+});
+
+test('Hindi recording refinement can finish while the live stream stalls', async ({ page, request }) => {
+  const email = `e2e-refinement-${Date.now()}@example.com`;
+  expect((await request.post('/api/auth/register', { data: { email, password, full_name: 'Hindi Candidate' } })).status()).toBe(201);
+  const headers = await loginSession(page.request, email);
+  const resume = await (await request.post('/api/resumes/upload', { headers, multipart: {
+    file: { name: 'resume.pdf', mimeType: 'application/pdf', buffer: pdfFixture() },
+  } })).json();
+  const interview = await (await request.post('/api/interviews', { headers, data: {
+    resume_id: resume.id, interview_type: 'HR', difficulty: 'Beginner', duration_target_minutes: 5, language: 'hi',
+  } })).json();
+  expect((await request.post(`/api/interviews/${interview.id}/start`, { headers })).ok()).toBeTruthy();
+
+  await page.addInitScript(() => {
+    window.speechSynthesis.getVoices = () => [{ lang: 'hi-IN', name: 'Hindi test voice' }];
+    window.speechSynthesis.speak = utterance => setTimeout(() => { utterance.onstart?.(); utterance.onend?.(); }, 50);
+    let frame = 0;
+    AnalyserNode.prototype.getFloatTimeDomainData = samples => {
+      samples.fill(window.__speakingIntoMic ? (++frame % 2 ? 0.07 : 0.045) : 0);
+    };
+    const stop = MediaRecorder.prototype.stop;
+    MediaRecorder.prototype.stop = function () {
+      window.__recordingStoppedAt = performance.now();
+      return stop.call(this);
+    };
+  });
+  await page.route(/\/api\/voice\/settings\?period=/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...await response.json(), refine_recorded_transcription: true } });
+  });
+  await page.routeWebSocket('**/api/voice/transcribe/live?language=hi', socket => {
+    socket.onMessage(message => {
+      if (typeof message !== 'string') socket.send(JSON.stringify({ partial_text: 'मैंने ए पी आई बनाई' }));
+    });
+  });
+  const refined = 'मैंने एक REST API बनाई और उसकी जाँच की।';
+  await page.route('**/api/voice/transcribe', async route => {
+    const body = route.request().postData();
+    expect(body).toContain('name="refine"');
+    expect(body).toContain('name="language"');
+    await route.fulfill({ json: { text: refined } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume interview' }).click();
+  await expect(page.locator('#stage-status')).toContainText('submit automatically');
+  await page.evaluate(() => { window.__speakingIntoMic = true; });
+  await expect(page.locator('#live-transcript-text')).toHaveText('मैंने ए पी आई बनाई');
+  const answer = page.waitForRequest(request => request.url().endsWith('/answer') && request.method() === 'POST');
+  await page.evaluate(() => { window.__speakingIntoMic = false; });
+  expect((await answer).postDataJSON().answer_text).toBe(refined);
+  expect(await page.evaluate(() => performance.now() - window.__recordingStoppedAt)).toBeLessThan(2500);
 });
 
 test('admin sign-in, refresh, logout, and sign-in again', async ({ page, request }) => {

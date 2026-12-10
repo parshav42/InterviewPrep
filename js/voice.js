@@ -1,4 +1,4 @@
-import { voiceApi } from './api.js?v=workspace-16';
+import { voiceApi } from './api.js?v=workspace-17';
 
 const SPEECH_TAIL_DELAY_MS = 500;
 const SPEECH_START_TIMEOUT_MS = 2500;
@@ -7,8 +7,8 @@ const SPEECH_SAMPLE_MS = 50;
 const MIN_SPEECH_FRAMES = 4;
 const STEADY_SOUND_MS = 350;
 const RECORDING_PRE_ROLL_MS = 1500;
-const LIVE_TRANSCRIPTION_IDLE_MS = 3000;
-const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 22000;
+const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 2800;
+const LIVE_TRANSCRIPTION_PRE_ROLL_CHUNKS = 8;
 const ACKNOWLEDGMENT_MIN_SPEECH_MS = 5000;
 const ACKNOWLEDGMENT_PAUSE_MS = 240;
 const ACKNOWLEDGMENT_MAX_PLAYBACK_MS = 750;
@@ -223,7 +223,7 @@ class LiveTranscription {
   async prepare(context, source) {
     if (!context.audioWorklet || !window.AudioWorkletNode || !window.WebSocket || context.sampleRate < 16000) return;
     try {
-      await context.audioWorklet.addModule(new URL('./voice-processor.js', import.meta.url));
+      await context.audioWorklet.addModule(new URL('./voice-processor.js?v=2', import.meta.url));
       if (this.closed) return;
       const node = this.node = new AudioWorkletNode(context, 'voice-processor', {
         channelCount: 1, channelCountMode: 'explicit',
@@ -254,10 +254,9 @@ class LiveTranscription {
       socket.onmessage = event => {
         if (this.closed) return;
         try {
-          const { text, processed_bytes, partial_text } = JSON.parse(event.data);
+          const { text, confidence, partial_text } = JSON.parse(event.data);
           if (typeof partial_text === 'string') this.onTranscript?.(partial_text);
-          if (typeof text === 'string') this.stop(text);
-          else if (Number.isSafeInteger(processed_bytes) && this.finishTimer) this.waitForProgress();
+          if (typeof text === 'string') this.stop({ text, confidence });
         } catch {
           this.stop();
         }
@@ -272,7 +271,7 @@ class LiveTranscription {
     if (!socket) {
       // Keep the start of speech while waiting for the microphone activity detector.
       this.queuedAudio.push(data);
-      if (this.queuedAudio.length > 6) this.queuedAudio.shift();
+      if (this.queuedAudio.length > LIVE_TRANSCRIPTION_PRE_ROLL_CHUNKS) this.queuedAudio.shift();
     } else if (socket.readyState === WebSocket.CONNECTING && data && this.queuedAudio.length < 25) {
       this.queuedAudio.push(data);
     } else if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 128000) {
@@ -286,26 +285,19 @@ class LiveTranscription {
     if (this.socket?.readyState !== WebSocket.OPEN) this.stop();
     if (!this.closed) {
       this.finishDeadline = setTimeout(() => this.stop(), LIVE_TRANSCRIPTION_MAX_FINISH_MS);
-      this.waitForProgress();
       this.node.port.postMessage('finish');
     }
     return this.result;
   }
 
-  waitForProgress() {
-    clearTimeout(this.finishTimer);
-    this.finishTimer = setTimeout(() => this.stop(), LIVE_TRANSCRIPTION_IDLE_MS);
-  }
-
-  stop(text = '') {
+  stop(result = null) {
     if (this.closed) return;
     this.closed = true;
-    clearTimeout(this.finishTimer);
     clearTimeout(this.finishDeadline);
     this.node?.port.close();
     this.node?.disconnect();
     this.queuedAudio = [];
-    this.resolve(text);
+    this.resolve(result);
     if (this.socket?.readyState < WebSocket.CLOSING) this.socket.close();
   }
 }
@@ -448,11 +440,14 @@ export class RecordedSpeechProvider {
     const finishedRecording = this.finished;
     const speechStartMs = this.speechStartMs;
     if (recorder.state !== 'inactive') recorder.stop();
-    const [recording, transcript] = await Promise.all([finishedRecording, liveResult]);
+    const recording = await finishedRecording;
     if (this.recorder !== recorder) return null;
-    this.stopMonitoring();
     this.recorder = null;
-    return { recording, transcript, speechStartMs };
+    const liveStream = this.liveTranscription;
+    liveResult?.then(() => {
+      if (this.liveTranscription === liveStream) this.stopMonitoring();
+    });
+    return { recording, liveResult, speechStartMs };
   }
 
   stop() {

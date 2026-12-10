@@ -1,12 +1,14 @@
-import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-16';
+import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-17';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-20';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-21';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
 const ANSWER_SILENCE_TIMEOUT_MS = 1200;
 const INTERIM_ANSWER_SILENCE_TIMEOUT_MS = 1600;
-const TRANSCRIPTION_TIMEOUT_MS = 15000;
+const TRANSCRIPTION_TIMEOUT_MS = 8500;
+const TRANSCRIPT_REFINEMENT_TIMEOUT_MS = 4000;
+const MIN_TRANSCRIPT_CONFIDENCE = 0.8;
 const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const MIN_ANSWER_LENGTH = 10;
 const INTERVIEWER_NAME = 'Satish Khoche';
@@ -641,6 +643,8 @@ function updateRealtimeTranscript() {
   else if (state.retryVoiceAnswer && state.pendingRecording) hint = 'Select Retry answer to send your recording again, or type your answer.';
   const text = voiceAnswerDraft() || hint;
   if (transcript.textContent !== text) transcript.textContent = text;
+  const editButton = document.querySelector('#type-answer');
+  if (editButton) editButton.textContent = voiceAnswerDraft() ? 'Edit transcript' : 'Type answer';
 }
 
 function clearSilenceTimer() { if (state.silenceTimer) { clearTimeout(state.silenceTimer); state.silenceTimer = null; } }
@@ -880,6 +884,22 @@ async function retryTransientVoiceRequest(send, signal) {
   }
 }
 
+async function transcribeRecording(capture, interviewSignal, refine = false) {
+  const request = new AbortController();
+  const abort = () => request.abort();
+  if (interviewSignal.aborted) abort();
+  interviewSignal.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(abort, refine ? TRANSCRIPT_REFINEMENT_TIMEOUT_MS : TRANSCRIPTION_TIMEOUT_MS);
+  try {
+    const send = () => voiceApi.transcribe(capture, request.signal, state.language, refine);
+    const result = refine ? await send() : await retryTransientVoiceRequest(send, request.signal);
+    return result.text?.trim() || '';
+  } finally {
+    clearTimeout(timeout);
+    interviewSignal.removeEventListener('abort', abort);
+  }
+}
+
 async function submitRecordedAnswer() {
   if (state.view !== 'interview' || state.processingAnswer || state.isSubmitting || usesTextAnswer()
       || (state.micPaused && !state.pendingRecording)) return;
@@ -889,22 +909,36 @@ async function submitRecordedAnswer() {
   state.listeningAcknowledgments?.pause();
   state.processingAnswer = true;
   state.retryVoiceAnswer = false;
-  setRealtimeState('PROCESSING_ANSWER', 'Transcribing your answer…');
+  setRealtimeState('PROCESSING_ANSWER', 'Finishing your transcript…');
   updateRealtimeTranscript();
   try {
+    const retrying = Boolean(state.pendingRecording);
     const capture = state.pendingRecording || await state.recordedSpeech.finish();
     if (state.transcriptionRequest !== controller) return;
     state.pendingRecording = capture?.recording?.size ? capture : null;
-    let transcript = capture?.transcript?.trim();
+    let transcript = '';
+    if (!retrying && state.pendingRecording && state.refineRecordedTranscription) {
+      transcript = await transcribeRecording(capture, controller.signal, true).catch(() => '');
+      if (state.transcriptionRequest !== controller) return;
+    }
+    if (!transcript && !retrying) {
+      const liveTranscript = await capture?.liveResult;
+      if (state.transcriptionRequest !== controller) return;
+      const liveText = liveTranscript?.text?.trim();
+      const lowConfidence = Number.isFinite(liveTranscript?.confidence) && liveTranscript.confidence < MIN_TRANSCRIPT_CONFIDENCE;
+      if (liveText && !lowConfidence) transcript = liveText;
+      else if (liveText || state.recordingPreview) {
+        state.recordingPreview = liveText || state.recordingPreview;
+        state.processingAnswer = false;
+        state.retryVoiceAnswer = Boolean(state.pendingRecording);
+        setRealtimeState('LISTENING', 'Your transcript is ready to review.');
+        updateRealtimeTranscript();
+        return;
+      }
+    }
     if (!transcript && state.pendingRecording) {
       updateRealtimeStatus('Transcribing the saved recording…');
-      const timeout = setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS);
-      try {
-        const result = await retryTransientVoiceRequest(() => voiceApi.transcribe(capture, controller.signal, state.language), controller.signal);
-        transcript = result.text;
-      } finally {
-        clearTimeout(timeout);
-      }
+      transcript = await transcribeRecording(capture, controller.signal);
     }
     if (state.transcriptionRequest !== controller) return;
     if (!transcript && state.recordingPreview) throw new Error('The final transcript was empty.');
@@ -930,10 +964,10 @@ async function submitRecordedAnswer() {
       setRealtimeState('LISTENING', hasDraft ? 'Your transcript is ready to review.' : 'Your recording is ready to retry.');
     }
     updateRealtimeTranscript();
-    const message = controller.signal.aborted ? 'Transcription timed out. Please retry.' : normalizeApiError(error);
+    const message = error.name === 'AbortError' ? 'Transcription timed out. Please retry.' : normalizeApiError(error);
     if (hasDraft) showToast('Transcript kept as a draft', state.sttFallback
       ? 'Review and submit your draft.'
-      : 'Use Type answer to review what we heard, or retry the recording.');
+      : 'Use Edit transcript to review what we heard, or retry the recording.');
     else showToast('Could not transcribe your answer', message);
   } finally {
     if (state.transcriptionRequest === controller) state.transcriptionRequest = null;
@@ -1060,6 +1094,7 @@ async function initializeRealtimeInterview() {
   state.speechRecognition = new BrowserSpeechToTextProvider(state.language);
   state.recordedSpeech = new RecordedSpeechProvider(state.language);
   state.preferRecording = !state.speechRecognition.available;
+  state.refineRecordedTranscription = false;
   state.textToSpeech = new BrowserTextToSpeechProvider(state.language);
   if (state.interviewerVoice) state.textToSpeech.preferServer = true;
   if (!state.interviewId || !getSessionMarker()) { setRealtimeState('IDLE', 'Sign in to start the real interview.'); return; }
@@ -1087,6 +1122,10 @@ async function initializeRealtimeInterview() {
     .then(voiceSettings => {
       if (state.view !== 'interview' || state.interviewId !== id) return;
       if (voiceSettings?.use_server_synthesis) state.textToSpeech.preferServer = true;
+      state.refineRecordedTranscription = Boolean(voiceSettings?.refine_recorded_transcription);
+      if (state.language === 'hi' && state.refineRecordedTranscription && state.recordedSpeech.available) {
+        state.preferRecording = true;
+      }
       if (voiceSettings?.welcome_text) {
         state.welcomeText = voiceSettings.welcome_text;
         const welcome = document.querySelector('#interview-welcome');

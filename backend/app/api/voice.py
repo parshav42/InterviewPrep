@@ -71,6 +71,7 @@ class InterviewerVoiceOption(BaseModel):
 class VoiceSettingsResponse(BaseModel):
     use_server_synthesis: bool
     use_live_transcription: bool
+    refine_recorded_transcription: bool
     interviewer_voices: list[InterviewerVoiceOption] | None = None
     welcome_text: str | None = None
 
@@ -86,6 +87,7 @@ def voice_settings(
     response = VoiceSettingsResponse(
         use_server_synthesis=ElevenLabsTextToSpeechProvider(settings, interviewer_voice).available,
         use_live_transcription=True,
+        refine_recorded_transcription=GroqTranscriptionProvider(settings).available,
     )
     if period:
         response.welcome_text = welcome_message(period, interviewer_voice, language)
@@ -154,6 +156,7 @@ async def transcribe(
     audio: Annotated[UploadFile, File()],
     speech_start_ms: Annotated[int, Form(ge=0, le=MAX_AUDIO_SECONDS * 1000)] = 0,
     language: Annotated[InterviewLanguage, Form()] = "en",
+    refine: Annotated[bool, Form()] = False,
 ) -> dict[str, str]:
     content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
     if content_type not in AUDIO_FORMATS:
@@ -173,6 +176,8 @@ async def transcribe(
                 logger.warning("Groq transcription failed with status %s", error.response.status_code)
             except (TimeoutError, httpx.HTTPError, ValueError) as error:
                 logger.warning("Groq transcription failed: %s", type(error).__name__)
+        if refine:
+            raise HTTPException(status_code=503, detail="Transcript refinement is temporarily unavailable.")
         text = await run_in_threadpool(VoskSpeechProvider().transcribe_audio, recording, content_type, speech_start_ms, language)
     except InvalidVoiceAudio as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -215,7 +220,7 @@ async def transcribe_live(websocket: WebSocket, language: InterviewLanguage = "e
                     return
                 if message.get("text") == "finish":
                     text = await run_in_threadpool(transcription.finish)
-                    await websocket.send_json({"text": text})
+                    await websocket.send_json({"text": text, "confidence": transcription.confidence})
                     await websocket.close()
                     return
                 pcm = message.get("bytes") or b""

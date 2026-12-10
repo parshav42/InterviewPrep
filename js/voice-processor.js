@@ -3,7 +3,7 @@ const SAMPLE_RATE = 16000;
 class VoiceProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.samples = new Int16Array(SAMPLE_RATE / 10);
+    this.samples = new Int16Array(SAMPLE_RATE / 5);
     this.length = 0;
     this.phase = 0;
     this.sum = 0;

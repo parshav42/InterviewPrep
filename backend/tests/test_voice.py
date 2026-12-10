@@ -34,6 +34,8 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
     languages = []
 
     class Transcription:
+        confidence = 0.92
+
         def __init__(self, language):
             languages.append(language)
 
@@ -64,7 +66,7 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
                 socket.send_bytes(chunk)
             assert socket.receive_json() == {"processed_bytes": batch * sum(map(len, chunks)), "partial_text": partial}
         socket.send_text("finish")
-        assert socket.receive_json() == {"text": "My spoken answer."}
+        assert socket.receive_json() == {"text": "My spoken answer.", "confidence": 0.92}
     assert accepted == chunks * 2
     with client.websocket_connect(f"{url}?language=hi", headers={**headers, "Origin": "http://testserver"}) as socket:
         for chunk in chunks:
@@ -95,7 +97,11 @@ def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client
         with wave.open(BytesIO(parts["file"]), "rb") as wav_file:
             assert wav_file.readframes(wav_file.getnframes()) == samples
         assert request.headers["Authorization"] == "Bearer test-groq-key"
-        assert parts["model"] == b"whisper-large-v3-turbo"
+        if parts["language"] == b"hi":
+            assert parts["model"] == b"whisper-large-v3"
+            assert b"English terms" in parts["prompt"]
+        else:
+            assert parts["model"] == b"whisper-large-v3-turbo"
         return httpx.Response(upstream_status, json={"text": "Cloud transcript"})
 
     def transcribe_locally(self, recording, content_type, speech_start_ms, language):
@@ -110,26 +116,33 @@ def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client
     monkeypatch.setattr(voice.VoskSpeechProvider, "transcribe_audio", transcribe_locally)
     headers = auth_headers(client, "optional-transcription@example.com")
 
-    def transcribe(offset=1000):
-        return client.post("/api/voice/transcribe", headers=headers, data={"speech_start_ms": offset}, files={
+    def transcribe(offset=1000, language="en", refine=False):
+        return client.post("/api/voice/transcribe", headers=headers, data={
+            "speech_start_ms": offset, "language": language, "refine": str(refine).lower(),
+        }, files={
             "audio": ("answer.wav", audio.getvalue(), "audio/wav"),
         })
 
     assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is True
+    assert client.get("/api/voice/settings", headers=headers).json()["refine_recorded_transcription"] is False
     assert client.get("/health/voice").json() == {"recorded_transcription": "vosk"}
     assert transcribe().json() == {"text": "Local transcript"}
     assert local == [1000] and not calls
 
     settings.groq_transcription_enabled = True
     assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is True
+    assert client.get("/api/voice/settings", headers=headers).json()["refine_recorded_transcription"] is True
     assert client.get("/health/voice").json() == {"recorded_transcription": "groq"}
     assert transcribe().json() == {"text": "Cloud transcript"}
     assert local == [1000] and len(calls) == 1
+    assert transcribe(language="hi", refine=True).json() == {"text": "Cloud transcript"}
     assert transcribe(-1).status_code == 422
 
     upstream_status = 429
+    assert transcribe(language="hi", refine=True).status_code == 503
+    assert local == [1000]
     assert transcribe().json() == {"text": "Local transcript"}
-    assert local == [1000, 1000] and len(calls) == 2
+    assert local == [1000, 1000] and len(calls) == 4
 
 
 def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monkeypatch):
