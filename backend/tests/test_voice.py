@@ -11,12 +11,13 @@ import pytest
 from pydantic import SecretStr
 from starlette.websockets import WebSocketDisconnect
 
-from app.api import voice
+from app.api import interviews, voice
 from app.core.config import get_settings
 from app.db.database import SessionLocal
 from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
 from tests.session_helpers import auth_headers, login_account, register_account, session_headers
+from tests.test_resumes import pdf_bytes
 from app.services.voice_service import DeterministicTextToSpeechProvider, ElevenLabsTextToSpeechProvider, GroqTranscriptionProvider
 
 
@@ -146,12 +147,16 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
 
     _, other = register("other-voice@example.com")
     user_id, owner = register("owner-voice@example.com")
-    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": False, "use_live_transcription": True}
+    settings_response = client.get("/api/voice/settings", headers=owner).json()
+    assert settings_response["use_server_synthesis"] is False
+    assert settings_response["use_live_transcription"] is True
+    assert all(not option["available"] for option in settings_response["interviewer_voices"])
     monkeypatch.setattr(voice, "get_settings", lambda: settings)
-    monkeypatch.setattr(voice, "ElevenLabsTextToSpeechProvider", lambda settings: ElevenLabsTextToSpeechProvider(
-        settings, transport=httpx.MockTransport(elevenlabs),
-    ))
-    assert client.get("/api/voice/settings", headers=owner).json() == {"use_server_synthesis": True, "use_live_transcription": True}
+    monkeypatch.setattr(voice, "ElevenLabsTextToSpeechProvider", lambda settings, interviewer_voice=None:
+        ElevenLabsTextToSpeechProvider(settings, interviewer_voice, transport=httpx.MockTransport(elevenlabs)))
+    settings_response = client.get("/api/voice/settings", headers=owner).json()
+    assert settings_response["use_server_synthesis"] is True
+    assert settings_response["use_live_transcription"] is True
     for period in ("morning", "afternoon", "evening"):
         settings_response = client.get("/api/voice/settings", headers=owner, params={"period": period})
         assert settings_response.json()["welcome_text"].startswith(f"Good {period}!")
@@ -216,3 +221,63 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     })
     assert closing.headers["content-type"] == "audio/mpeg"
     assert json.loads(requests[-1].content)["text"] == INTERVIEW_CLOSING_TEXT
+
+
+def test_named_voice_is_saved_and_used_for_the_greeting_and_closing(client, monkeypatch):
+    settings = get_settings().model_copy(update={
+        "elevenlabs_api_key": SecretStr("test-voice-key"),
+        "elevenlabs_voice_id": "default-voice",
+        "elevenlabs_voice_id_sudhir": "",
+        "elevenlabs_voice_id_omkar": " omkar-voice ",
+        "elevenlabs_voice_id_sammrudhi": "",
+        "elevenlabs_voice_id_purva": "",
+    })
+    requests = []
+
+    async def elevenlabs(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"content-type": "audio/mpeg"}, content=b"mock MP3")
+
+    monkeypatch.setattr(voice, "get_settings", lambda: settings)
+    monkeypatch.setattr(interviews, "get_settings", lambda: settings)
+    monkeypatch.setattr(voice, "ElevenLabsTextToSpeechProvider", lambda settings, interviewer_voice=None:
+        ElevenLabsTextToSpeechProvider(settings, interviewer_voice, transport=httpx.MockTransport(elevenlabs)))
+    headers = auth_headers(client, "named-voice@example.com")
+    options = client.get("/api/voice/settings", headers=headers).json()["interviewer_voices"]
+    assert options == [
+        {"key": "sudhir", "name": "Sudhir", "available": False},
+        {"key": "omkar", "name": "Omkar", "available": True},
+        {"key": "sammrudhi", "name": "Sammrudhi", "available": False},
+        {"key": "purva", "name": "Purva", "available": False},
+    ]
+
+    resume = client.post("/api/resumes/upload", headers=headers, files={
+        "file": ("resume.pdf", pdf_bytes(), "application/pdf"),
+    }).json()
+    payload = {"resume_id": resume["id"], "interview_type": "HR", "difficulty": "Beginner", "duration_target_minutes": 15}
+    for unavailable in ("sudhir", "unrecognized-voice-id"):
+        rejected = client.post("/api/interviews", headers=headers, json={**payload, "interviewer_voice": unavailable})
+        assert rejected.status_code == 422
+    created = client.post("/api/interviews", headers=headers, json={**payload, "interviewer_voice": "omkar"})
+    assert created.status_code == 201
+    interview_id = created.json()["id"]
+    started = client.post(f"/api/interviews/{interview_id}/start", headers=headers)
+    assert started.status_code == 200
+    resumed = client.get(f"/api/interviews/{interview_id}", headers=headers).json()
+    assert resumed["interviewer_voice"] == "omkar"
+    assert resumed["interviewer_name"] == "Omkar"
+
+    welcome = client.get("/api/voice/settings", params={"period": "afternoon", "interviewer_voice": "omkar"}, headers=headers).json()
+    assert welcome["use_server_synthesis"] is True
+    assert "I'm Omkar from InterviewAI." in welcome["welcome_text"]
+    question = client.get(f"/api/interviews/{interview_id}/questions/current", headers=headers).json()
+    greeting = client.post("/api/voice/synthesize", headers=headers, json={
+        "text": f"{welcome['welcome_text']} {question['question_text']}", "question_id": question["id"],
+    })
+    assert greeting.headers["content-type"] == "audio/mpeg"
+    assert client.post(f"/api/interviews/{interview_id}/end", headers=headers).status_code == 200
+    closing = client.post("/api/voice/synthesize", headers=headers, json={
+        "text": INTERVIEW_CLOSING_TEXT, "interview_id": interview_id,
+    })
+    assert closing.headers["content-type"] == "audio/mpeg"
+    assert [request.url.path for request in requests] == ["/v1/text-to-speech/omkar-voice"] * 2

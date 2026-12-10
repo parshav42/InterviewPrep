@@ -12,7 +12,7 @@ import wave
 
 import httpx
 
-from app.core.config import Settings, get_settings
+from app.core.config import InterviewerVoice, Settings, get_settings
 
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
@@ -157,9 +157,12 @@ class DeterministicTextToSpeechProvider:
 
 
 class ElevenLabsTextToSpeechProvider:
-    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self, settings: Settings, interviewer_voice: InterviewerVoice | None = None, *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.api_key = settings.elevenlabs_api_key
-        self.voice_id = settings.elevenlabs_voice_id.strip()
+        self.voice_id = settings.elevenlabs_voice_id_for(interviewer_voice)
         self.model_id = settings.elevenlabs_model_id
         self.timeout = settings.elevenlabs_timeout_seconds
         self.transport = transport

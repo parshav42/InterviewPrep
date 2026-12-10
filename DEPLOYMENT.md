@@ -70,7 +70,17 @@ Never commit real values.
 
 By default the interview prefers browser speech services. The backend Docker image includes eSpeak NG for question playback and FFmpeg plus an English Vosk model for recorded answers. The model is downloaded and checksum-verified during the build.
 
-To use ElevenLabs for the interviewer, add `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` to the Render or Railway backend service environment and redeploy. For local development, put them in `backend/.env`. Keep the key on the backend. The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. Choose a voice your ElevenLabs account can use and copy its ID. The backend sends the spoken question text to ElevenLabs and uses eSpeak NG if the request fails. Candidate microphone audio follows the existing transcription path. [ElevenLabs voices](https://elevenlabs.io/app/voice-library) · [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
+Set `ELEVENLABS_API_KEY` and the voice IDs in the Render or Railway backend service environment, then redeploy. For local development, set them in `backend/.env`. Each named voice becomes selectable in interview setup when its ID and the API key are present. The interview keeps that selection when resumed. [Render environment variables](https://render.com/docs/configure-environment-variables) · [ElevenLabs voices](https://elevenlabs.io/app/voice-library)
+
+| Interviewer | Voice ID variable |
+| --- | --- |
+| Satish Khoche (default) | `ELEVENLABS_VOICE_ID` |
+| Sudhir | `ELEVENLABS_VOICE_ID_SUDHIR` |
+| Omkar | `ELEVENLABS_VOICE_ID_OMKAR` |
+| Sammrudhi | `ELEVENLABS_VOICE_ID_SAMMRUDHI` |
+| Purva | `ELEVENLABS_VOICE_ID_PURVA` |
+
+The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. The backend sends spoken interview text to ElevenLabs and uses eSpeak NG if the request fails. Candidate microphone audio follows the existing transcription path. [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
 
 For faster transcription on CPU-limited deployments, set `GROQ_TRANSCRIPTION_ENABLED=true` on the backend that already has `GROQ_API_KEY`. This sends recorded candidate answers to Groq for transcription when browser speech recognition is unavailable. The app uses Vosk if Groq fails. The setting defaults to `false`. Open `/health/voice` to check which provider the deployment has selected for recorded answers. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
 

@@ -78,7 +78,12 @@ export async function api(path, options = {}) {
 }
 
 export const voiceApi = {
-  settings: (period, signal) => api(`/api/voice/settings?period=${period}`, { signal }),
+  settings({ period, interviewerVoice, signal } = {}) {
+    const params = new URLSearchParams();
+    if (period) params.set('period', period);
+    if (interviewerVoice) params.set('interviewer_voice', interviewerVoice);
+    return api(`/api/voice/settings${params.size ? `?${params}` : ''}`, { signal });
+  },
   openLiveTranscription() {
     const url = new URL(apiUrl('/api/voice/transcribe/live'), window.location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';

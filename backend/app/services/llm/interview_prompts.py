@@ -1,7 +1,9 @@
 import re
 
+from app.core.config import DEFAULT_INTERVIEWER_NAME
 
-INTERVIEWER_IDENTITY = "Satish Khoche from InterviewAI"
+
+INTERVIEWER_IDENTITY = f"{DEFAULT_INTERVIEWER_NAME} from InterviewAI"
 
 INTERVIEW_FORMATS = {
     "technical": (

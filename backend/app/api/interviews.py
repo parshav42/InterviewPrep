@@ -24,6 +24,7 @@ from app.middleware.llm_rate_limit import check_llm_rate_limit
 from app.core.config import get_settings
 from app.services.credit_service import debit_interviews
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT, OPENING_QUESTION_COUNT, ready_question, related_question
+from app.services.voice_service import ElevenLabsTextToSpeechProvider
 
 router = APIRouter(prefix="/api/interviews", tags=["interviews"])
 logger = logging.getLogger(__name__)
@@ -168,6 +169,8 @@ def interviewer_context(interview: Interview, user: User, db: Session, instructi
 def create_interview(payload: InterviewCreate, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)]) -> Interview:
     if not payload.resume_id:
         raise HTTPException(status_code=422, detail="A resume is required to start an interview")
+    if payload.interviewer_voice and not ElevenLabsTextToSpeechProvider(get_settings(), payload.interviewer_voice).available:
+        raise HTTPException(status_code=422, detail="The selected interviewer voice is unavailable. Choose another voice.")
     if not db.scalar(select(Resume).where(Resume.id == payload.resume_id, Resume.user_id == user.id, Resume.deleted_at.is_(None))):
         raise HTTPException(status_code=404, detail="Resume not found")
     if payload.job_id and not db.scalar(select(Job).where(Job.id == payload.job_id, Job.user_id == user.id)):

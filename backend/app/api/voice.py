@@ -3,7 +3,7 @@ import logging
 import re
 import subprocess
 from threading import BoundedSemaphore
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 import httpx
@@ -15,13 +15,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import current_user
-from app.core.config import get_settings
+from app.core.config import DEFAULT_INTERVIEWER_NAME, InterviewerVoice, get_settings
 from app.core.sessions import read_session, validate_origin
 from app.db.database import SessionLocal, get_db
 from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
 from app.db.models.user import User
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
-from app.services.llm.interview_prompts import INTERVIEWER_IDENTITY
 from app.services.voice_service import (
     AUDIO_FORMATS,
     MAX_AUDIO_BYTES,
@@ -40,13 +39,14 @@ router = APIRouter(prefix="/api/voice", tags=["voice"])
 logger = logging.getLogger(__name__)
 live_transcription_slots = BoundedSemaphore(2)
 WelcomePeriod = Literal["morning", "afternoon", "evening"]
-WELCOME_MESSAGES = {
-    period: (
-        f"Good {period}! I'm {INTERVIEWER_IDENTITY}. "
+
+
+def welcome_message(period: WelcomePeriod, interviewer_voice: InterviewerVoice | None) -> str:
+    name = interviewer_voice.label if interviewer_voice else DEFAULT_INTERVIEWER_NAME
+    return (
+        f"Good {period}! I'm {name} from InterviewAI. "
         "Pause when you're done speaking and I'll move on automatically."
     )
-    for period in ("morning", "afternoon", "evening")
-}
 
 
 class SynthesisRequest(BaseModel):
@@ -55,20 +55,41 @@ class SynthesisRequest(BaseModel):
     interview_id: UUID | None = None
 
 
-@router.get("/settings")
+class InterviewerVoiceOption(BaseModel):
+    key: InterviewerVoice
+    name: str
+    available: bool
+
+
+class VoiceSettingsResponse(BaseModel):
+    use_server_synthesis: bool
+    use_live_transcription: bool
+    interviewer_voices: list[InterviewerVoiceOption] | None = None
+    welcome_text: str | None = None
+
+
+@router.get("/settings", response_model_exclude_none=True)
 def voice_settings(
     user: Annotated[User, Depends(current_user)], background_tasks: BackgroundTasks,
     period: WelcomePeriod | None = None,
-) -> dict[str, bool | str]:
+    interviewer_voice: InterviewerVoice | None = None,
+) -> VoiceSettingsResponse:
     settings = get_settings()
-    response: dict[str, bool | str] = {
-        "use_server_synthesis": ElevenLabsTextToSpeechProvider(settings).available,
-        "use_live_transcription": not GroqTranscriptionProvider(settings).available,
-    }
+    response = VoiceSettingsResponse(
+        use_server_synthesis=ElevenLabsTextToSpeechProvider(settings, interviewer_voice).available,
+        use_live_transcription=not GroqTranscriptionProvider(settings).available,
+    )
     if period:
-        response["welcome_text"] = WELCOME_MESSAGES[period]
+        response.welcome_text = welcome_message(period, interviewer_voice)
         if settings.vosk_model_dir.is_dir():
             background_tasks.add_task(warm_transcription_model)
+    else:
+        response.interviewer_voices = [
+            InterviewerVoiceOption(
+                key=voice, name=voice.label, available=ElevenLabsTextToSpeechProvider(settings, voice).available,
+            )
+            for voice in InterviewerVoice
+        ]
     return response
 
 
@@ -79,32 +100,36 @@ def warm_transcription_model() -> None:
         logger.warning("Voice model could not be prepared (%s)", type(error).__name__)
 
 
-def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> str | None:
+def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> tuple[str, InterviewerVoice | None] | None:
     if request.question_id:
-        question = db.scalar(
-            select(InterviewQuestion.question_text)
+        row = db.execute(
+            select(InterviewQuestion.question_text, Interview.interviewer_voice)
             .join(Interview, InterviewQuestion.interview_id == Interview.id)
             .where(
                 InterviewQuestion.id == request.question_id,
                 Interview.user_id == user_id,
                 Interview.status == InterviewStatus.IN_PROGRESS,
             )
-        )
-        if not question:
+        ).one_or_none()
+        if not row or not row.question_text:
             return None
+        question = row.question_text
+        voice = InterviewerVoice(row.interviewer_voice) if row.interviewer_voice else None
         clean_question = re.sub(r"^Hi [^,\r\n]+, welcome\. ", "", question, count=1)
         allowed_phrases = {question, clean_question}
-        allowed_phrases.update(f"{welcome} {clean_question}" for welcome in WELCOME_MESSAGES.values())
-        return request.text if request.text in allowed_phrases else None
+        allowed_phrases.update(f"{welcome_message(period, voice)} {clean_question}" for period in get_args(WelcomePeriod))
+        return (request.text, voice) if request.text in allowed_phrases else None
     if request.interview_id and request.text == INTERVIEW_CLOSING_TEXT:
-        completed = db.scalar(
-            select(Interview.id).where(
+        completed = db.execute(
+            select(Interview.interviewer_voice).where(
                 Interview.id == request.interview_id,
                 Interview.user_id == user_id,
                 Interview.status == InterviewStatus.COMPLETED,
             )
-        )
-        return INTERVIEW_CLOSING_TEXT if completed else None
+        ).one_or_none()
+        if completed:
+            voice = InterviewerVoice(completed.interviewer_voice) if completed.interviewer_voice else None
+            return INTERVIEW_CLOSING_TEXT, voice
     return None
 
 
@@ -206,17 +231,20 @@ async def synthesize(
     question = request.text if request else text
     if not question or not question.strip():
         raise HTTPException(status_code=422, detail="Question text is required.")
-    provider = ElevenLabsTextToSpeechProvider(get_settings())
-    cloud_text = cloud_speech_text(request, user.id, db) if provider.available and request else None
-    if cloud_text:
-        try:
-            audio = await provider.generate_speech(cloud_text)
-        except httpx.HTTPStatusError as exc:
-            logger.warning("ElevenLabs question audio failed with status %s", exc.response.status_code)
-        except (TimeoutError, httpx.HTTPError, RuntimeError) as exc:
-            logger.warning("ElevenLabs question audio failed: %s", type(exc).__name__)
-        else:
-            return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+    settings = get_settings()
+    cloud_speech = cloud_speech_text(request, user.id, db) if settings.elevenlabs_api_key and request else None
+    if cloud_speech:
+        cloud_text, interviewer_voice = cloud_speech
+        provider = ElevenLabsTextToSpeechProvider(settings, interviewer_voice)
+        if provider.available:
+            try:
+                audio = await provider.generate_speech(cloud_text)
+            except httpx.HTTPStatusError as exc:
+                logger.warning("ElevenLabs question audio failed with status %s", exc.response.status_code)
+            except (TimeoutError, httpx.HTTPError, RuntimeError) as exc:
+                logger.warning("ElevenLabs question audio failed: %s", type(exc).__name__)
+            else:
+                return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
     try:
         audio = await run_in_threadpool(DeterministicTextToSpeechProvider().generate_speech, question)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:

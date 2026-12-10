@@ -1,6 +1,6 @@
-import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-14';
+import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-15';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-17';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-18';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
@@ -11,6 +11,7 @@ const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const MIN_ANSWER_LENGTH = 10;
 const INTERVIEWER_NAME = 'Satish Khoche';
 const resumeReviewPolls = new Set();
+let interviewerVoicesRequest;
 
 const icons = {
   arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>',
@@ -453,7 +454,7 @@ const interviewTypes = [
 function setup() {
   const selection = (field, values) => values.map(value => `<button type="button" class="option" data-option="${field}" data-value="${value}" aria-pressed="${state[field] === value}">${value}</button>`).join('');
   const role = state.user?.target_role;
-  shell(practiceFrame(2, 'Set up your interview', 'Choose the format, difficulty, and time you want to practice.', `
+  shell(practiceFrame(2, 'Set up your interview', 'Choose the format, difficulty, duration, and interviewer voice.', `
     <form id="interview-setup">
       <h2>Target role</h2>
       <div class="saved-role">
@@ -476,6 +477,12 @@ function setup() {
         <fieldset class="field"><legend>Difficulty</legend><div class="option-grid">${selection('difficulty', ['Beginner', 'Intermediate', 'Advanced'])}</div></fieldset>
         <fieldset class="field"><legend>Duration</legend><div class="option-grid">${selection('duration', ['15 min', '30 min', '45 min', '60 min'])}</div></fieldset>
       </div>
+      <div class="field">
+        <label for="interviewer-voice">Interviewer voice</label>
+        <select id="interviewer-voice" name="interviewer_voice">
+          <option value="">${INTERVIEWER_NAME} (default)</option>
+        </select>
+      </div>
       <div class="form-actions">
         <button class="btn btn-quiet" type="button" data-view="resume">${icon('back')} Back</button>
         <button class="btn btn-primary" id="prepare-interview" type="submit">Start interview ${icon('arrow')}</button>
@@ -492,6 +499,25 @@ function setup() {
     </dl>
     <div class="aside-note">${icon('keyboard')} <span>Answer by speaking. A code editor opens for coding questions, and typing is available if your microphone is unavailable.</span></div>`));
 }
+
+async function loadInterviewerVoiceOptions(select) {
+  interviewerVoicesRequest ||= voiceApi.settings({ signal: AbortSignal.timeout?.(5000) });
+  try {
+    const { interviewer_voices: voices = [] } = await interviewerVoicesRequest;
+    if (!select.isConnected) return;
+    for (const { key, name, available } of voices) {
+      const option = new Option(available ? name : `${name} (unavailable)`, key);
+      option.disabled = !available;
+      select.add(option);
+    }
+    if (voices.some(voice => voice.available && voice.key === state.interviewerVoice)) {
+      select.value = state.interviewerVoice;
+    }
+  } catch {
+    interviewerVoicesRequest = null;
+  }
+}
+
 function auth() {
   const mode = state.authMode;
   const form = {
@@ -1026,6 +1052,7 @@ async function initializeRealtimeInterview() {
   state.recordedSpeech = new RecordedSpeechProvider();
   state.preferRecording = !state.speechRecognition.available;
   state.textToSpeech = new BrowserTextToSpeechProvider();
+  if (state.interviewerVoice) state.textToSpeech.preferServer = true;
   if (!state.interviewId || !getSessionMarker()) { setRealtimeState('IDLE', 'Sign in to start the real interview.'); return; }
   try {
     await ensureInterviewStarted();
@@ -1044,7 +1071,9 @@ async function initializeRealtimeInterview() {
   }
   const id = state.interviewId;
   const cameraRequest = toggleCamera();
-  const settingsRequest = voiceApi.settings(state.welcomePeriod, AbortSignal.timeout?.(2000))
+  const settingsRequest = voiceApi.settings({
+    period: state.welcomePeriod, interviewerVoice: state.interviewerVoice, signal: AbortSignal.timeout?.(2000),
+  })
     .then(voiceSettings => {
       if (state.view !== 'interview' || state.interviewId !== id) return;
       if (voiceSettings?.use_server_synthesis) state.textToSpeech.preferServer = true;
@@ -1271,7 +1300,7 @@ function realtimeLiveInterview() {
     <div class="live-workspace">
       <div class="live-main">
         <article class="card interviewer-card">
-          <div class="question-meta"><span class="tile-icon">${icon('spark')}</span><span>${INTERVIEWER_NAME}</span><span class="question-count">Question ${state.question}</span></div>
+          <div class="question-meta"><span class="tile-icon">${icon('spark')}</span><span>${escapeHtml(state.interviewerName)}</span><span class="question-count">Question ${state.question}</span></div>
           ${state.currentQuestionId === state.welcomeQuestionId ? `<p class="interview-welcome" id="interview-welcome">${escapeHtml(state.welcomeText)}</p>` : ''}
           <h1>${escapeHtml(state.remoteQuestion || 'Preparing your first question…')}</h1>
           <div class="live-question-actions">
@@ -1296,7 +1325,7 @@ function realtimeLiveInterview() {
       </div>
       <aside class="live-stage" aria-label="Participants">
         <div class="participant ai-participant" id="ai-presence" data-state="${state.interviewState}">
-          <span class="participant-label">${INTERVIEWER_NAME}</span><div class="interviewer-portrait" aria-hidden="true">${waveMarkup()}</div>
+          <span class="participant-label">${escapeHtml(state.interviewerName)}</span><div class="interviewer-portrait" aria-hidden="true">${waveMarkup()}</div>
           <span class="participant-state" id="voice-status">${status}</span>
         </div>
         <div class="participant user-participant">
@@ -1720,8 +1749,11 @@ function bindEvents() {
   document.querySelector('#description')?.addEventListener('input', event => { state.jobDescription = event.target.value; });
   const setupForm = document.querySelector('#interview-setup');
   if (setupForm) {
+    const voiceSelect = setupForm.elements.interviewer_voice;
+    loadInterviewerVoiceOptions(voiceSelect);
+    voiceSelect.addEventListener('change', () => { state.interviewerVoice = voiceSelect.value; });
     syncJobSetupValidation();
-    setupForm.addEventListener('submit', event => { event.preventDefault(); prepareInterview(); });
+    setupForm.addEventListener('submit', event => { event.preventDefault(); prepareInterview(voiceSelect.value); });
   }
   document.querySelector('#camera-toggle')?.addEventListener('click', toggleCamera);
   document.querySelector('#speaker-toggle')?.addEventListener('click', () => {
@@ -1785,7 +1817,7 @@ async function handleFile(file) {
   }
 }
 
-async function prepareInterview() {
+async function prepareInterview(interviewerVoice) {
   if (state.preparingInterview || !canContinueToSetup()) return;
   const token = getSessionMarker();
   if (!token || !state.user?.target_role) return;
@@ -1794,6 +1826,7 @@ async function prepareInterview() {
     job_description: state.jobDescription,
     interview_type: state.type,
     difficulty: state.difficulty,
+    interviewer_voice: interviewerVoice || null,
     duration_target_minutes: Number.parseInt(state.duration, 10),
   };
   state.preparingInterview = true;
@@ -1820,13 +1853,15 @@ function enterInterview(interview, question) {
   const hour = new Date().getHours();
   const welcomePeriod = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
   const opening = question.question_number === 1;
+  const interviewerName = interview.interviewer_name || INTERVIEWER_NAME;
   setActiveQuestion(question);
   Object.assign(state, {
     interviewId: interview.id, type: interview.interview_type, difficulty: interview.difficulty, duration: `${duration} min`,
+    interviewerVoice: interview.interviewer_voice, interviewerName,
     interviewDeadline: Date.parse(interview.expires_at) || Date.now() + duration * 60000,
     sttFallback: false, micPaused: false, timerEnded: false,
     welcomePeriod, welcomeQuestionId: opening ? question.id : null, welcomePending: opening,
-    welcomeText: `Good ${welcomePeriod}! I'm ${INTERVIEWER_NAME} from InterviewAI. Pause when you're done speaking and I'll move on automatically.`,
+    welcomeText: `Good ${welcomePeriod}! I'm ${interviewerName} from InterviewAI. Pause when you're done speaking and I'll move on automatically.`,
     interviewState: 'IDLE', view: 'interview',
   });
   window.scrollTo(0, 0);

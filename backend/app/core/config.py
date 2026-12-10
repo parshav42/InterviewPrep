@@ -1,3 +1,4 @@
+from enum import StrEnum
 from pathlib import Path
 from functools import lru_cache
 import os
@@ -13,6 +14,18 @@ BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_ROOT if (BACKEND_ROOT / "index.html").is_file() else BACKEND_ROOT.parent
 VOICE_MODEL_NAME = "vosk-model-small-en-us-0.15"
 VOICE_DATA_ROOT = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "InterviewPrep"
+DEFAULT_INTERVIEWER_NAME = "Satish Khoche"
+
+
+class InterviewerVoice(StrEnum):
+    SUDHIR = "sudhir"
+    OMKAR = "omkar"
+    SAMMRUDHI = "sammrudhi"
+    PURVA = "purva"
+
+    @property
+    def label(self) -> str:
+        return self.value.capitalize()
 
 
 def parse_cors_origins(value: str | list[str]) -> list[str]:
@@ -90,6 +103,10 @@ class Settings(BaseSettings):
     tts_api_key: str | None = None
     elevenlabs_api_key: SecretStr | None = None
     elevenlabs_voice_id: str = ""
+    elevenlabs_voice_id_sudhir: str = ""
+    elevenlabs_voice_id_omkar: str = ""
+    elevenlabs_voice_id_sammrudhi: str = ""
+    elevenlabs_voice_id_purva: str = ""
     elevenlabs_model_id: str = "eleven_flash_v2_5"
     elevenlabs_timeout_seconds: float = Field(default=3, ge=0.1, le=15)
     audio_retention_days: int = 7
@@ -102,6 +119,16 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=BACKEND_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True,
     )
+
+    def elevenlabs_voice_id_for(self, voice: InterviewerVoice | None) -> str:
+        voice_ids = {
+            None: self.elevenlabs_voice_id,
+            InterviewerVoice.SUDHIR: self.elevenlabs_voice_id_sudhir,
+            InterviewerVoice.OMKAR: self.elevenlabs_voice_id_omkar,
+            InterviewerVoice.SAMMRUDHI: self.elevenlabs_voice_id_sammrudhi,
+            InterviewerVoice.PURVA: self.elevenlabs_voice_id_purva,
+        }
+        return voice_ids[voice].strip()
 
     @property
     def secure_auth_cookies(self) -> bool:

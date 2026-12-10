@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
 
+from app.core.config import DEFAULT_INTERVIEWER_NAME, InterviewerVoice
 from app.db.models.domain import InterviewStatus
 
 
@@ -48,6 +49,7 @@ class InterviewCreate(BaseModel):
     job_description: str = Field(default="", max_length=30000)
     interview_type: str = Field(min_length=2, max_length=50)
     difficulty: str = Field(min_length=2, max_length=30)
+    interviewer_voice: InterviewerVoice | None = None
     duration_target_minutes: int = Field(ge=5, le=120)
 
 
@@ -58,6 +60,7 @@ class InterviewResponse(BaseModel):
     job_id: UUID | None
     interview_type: str
     difficulty: str
+    interviewer_voice: InterviewerVoice | None = None
     duration_target_minutes: int
     status: InterviewStatus
     started_at: datetime | None
@@ -66,6 +69,11 @@ class InterviewResponse(BaseModel):
     overall_score: float | None
     final_feedback_json: dict | None
     created_at: datetime
+
+    @computed_field
+    @property
+    def interviewer_name(self) -> str:
+        return self.interviewer_voice.label if self.interviewer_voice else DEFAULT_INTERVIEWER_NAME
 
     @computed_field
     @property

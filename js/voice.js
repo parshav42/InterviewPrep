@@ -1,4 +1,4 @@
-import { voiceApi } from './api.js?v=workspace-14';
+import { voiceApi } from './api.js?v=workspace-15';
 
 const SPEECH_TAIL_DELAY_MS = 500;
 const SPEECH_START_TIMEOUT_MS = 2500;

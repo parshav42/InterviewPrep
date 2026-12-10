@@ -53,6 +53,7 @@ class Interview(Base):
     job_id: Mapped[UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
     interview_type: Mapped[str] = mapped_column(String(50))
     difficulty: Mapped[str] = mapped_column(String(30))
+    interviewer_voice: Mapped[str | None] = mapped_column(String(30))
     duration_target_minutes: Mapped[int] = mapped_column(Integer)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
