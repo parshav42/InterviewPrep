@@ -1,6 +1,7 @@
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
@@ -26,10 +27,10 @@ async def lifespan(app: FastAPI):
     if settings.app_env == "development" and settings.database_url.startswith("sqlite"):
         Base.metadata.create_all(bind=engine)
     provider = get_llm_service().provider
-    if isinstance(provider, OpenAICompatibleProvider):
-        async with provider.reuse_connections():
-            yield
-    else:
+    async with AsyncExitStack() as stack:
+        app.state.transcription_client = await stack.enter_async_context(httpx.AsyncClient())
+        if isinstance(provider, OpenAICompatibleProvider):
+            await stack.enter_async_context(provider.reuse_connections())
         yield
 
 
@@ -94,9 +95,9 @@ def health() -> dict[str, str]:
 
 
 @app.get("/health/voice", tags=["system"])
-def voice_health() -> dict[str, str]:
+def voice_health() -> dict[str, str | None]:
     provider = GroqTranscriptionProvider(get_settings())
-    return {"recorded_transcription": "groq" if provider.available else "vosk"}
+    return provider.health()
 
 
 @app.get("/favicon.ico", include_in_schema=False)

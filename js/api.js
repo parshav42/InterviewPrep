@@ -97,12 +97,11 @@ export const voiceApi = {
     if (!response.headers.get('Content-Type')?.startsWith('audio/')) throw new Error('The server did not return question audio.');
     return response.blob();
   },
-  transcribe({ recording, speechStartMs }, signal, language, refine = false) {
+  transcribe(recording, { signal, language, interviewId }) {
     const body = new FormData();
     body.append('audio', recording, 'answer');
-    if (speechStartMs > 0) body.append('speech_start_ms', String(speechStartMs));
-    if (language === 'hi') body.append('language', language);
-    if (refine) body.append('refine', 'true');
+    body.append('language', language);
+    body.append('interview_id', interviewId);
     return api('/api/voice/transcribe', { method: 'POST', body, signal });
   },
 };

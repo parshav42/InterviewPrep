@@ -1,15 +1,12 @@
-import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-18';
+import { authApi, getSessionMarker, interviewApi, jobApi, normalizeApiError, paymentApi, resumeApi, userApi, voiceApi } from './api.js?v=workspace-19';
 import { useTabTitleAnimation } from './useTabTitleAnimation.mjs?v=2';
-import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-22';
+import { BrowserSpeechToTextProvider, BrowserTextToSpeechProvider, ListeningAcknowledgments, RecordedSpeechProvider, requestInterviewCamera, requestInterviewMicrophone, stopInterviewMedia } from './voice.js?v=workspace-23';
 
 const app = document.querySelector('#app');
 const toastRegion = document.querySelector('#toast-region');
-const ANSWER_SILENCE_TIMEOUT_MS = 1200;
-const INTERIM_ANSWER_SILENCE_TIMEOUT_MS = 1600;
-const TRANSCRIPTION_TIMEOUT_MS = 8500;
-const TRANSCRIPT_REFINEMENT_TIMEOUT_MS = 4000;
-const REFINEMENT_GRACE_MS = 850;
-const MIN_TRANSCRIPT_CONFIDENCE = 0.8;
+const DEFAULT_ANSWER_SILENCE_MS = 1850;
+const TRANSCRIPTION_TIMEOUT_MS = 29000;
+const LONG_TRANSCRIPTION_TIMEOUT_MS = 60000;
 const VOICE_SILENCE_TIMEOUT_MS = 30000;
 const INTERVIEW_REQUEST_TIMEOUT_MS = 6500;
 const FEEDBACK_POLL_TIMEOUT_MS = 60000;
@@ -40,7 +37,7 @@ const icons = {
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6Z"/><path d="m9 12 2 2 4-4"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6 6 12 12M6 18 18 6"/></svg>',
 };
-const state = { view: 'auth', authMode: 'login', user: null, creditBalance: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', type: 'Mixed Interview', difficulty: 'Intermediate', duration: '30 min', timer: 1722, question: 1, recording: false, cameraStatus: 'CAMERA_OFF', microphoneStatus: 'MIC_OFF', speaker: true, interviewState: 'IDLE', mediaStream: null, microphoneStream: null, speechRecognition: null, textToSpeech: null, transcript: '', interimTranscript: '', answerStartedAt: 0, silenceTimer: null, processingAnswer: false, sttFallback: false };
+const state = { view: 'auth', authMode: 'login', user: null, creditBalance: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', type: 'Mixed Interview', difficulty: 'Intermediate', duration: '30 min', timer: 1722, question: 1, recording: false, cameraStatus: 'CAMERA_OFF', microphoneStatus: 'MIC_OFF', speaker: true, interviewState: 'IDLE', mediaStream: null, microphoneStream: null, speechRecognition: null, textToSpeech: null, transcript: '', answerStartedAt: 0, silenceTimer: null, processingAnswer: false, sttFallback: false };
 
 function openDialog(id, title, body, actions) {
   const existing = document.getElementById(id);
@@ -121,7 +118,7 @@ function workspaceHeader() {
     <div class="topbar-actions">${creditsMarkup()}</div>
   </header>`;
 }
-function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', authMode: 'login', authSession: null, authMessage: '', emailActionToken: null, user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interimTranscript: '', interviewDraft: null, interviewState: 'IDLE' }); }
+function resetUserState() { cleanupRealtimeInterview(); Object.assign(state, { view: 'auth', authMode: 'login', authSession: null, authMessage: '', emailActionToken: null, user: null, resumes: [], jobs: [], interviews: [], resume: null, resumeError: null, resumeUploading: false, resumeReplacing: false, jobDescription: '', interviewId: null, currentQuestionId: null, remoteQuestion: null, transcript: '', interviewDraft: null, interviewState: 'IDLE' }); }
 async function logout() {
   try {
     await authApi.logout();
@@ -668,7 +665,7 @@ function updateSpokenSubmit() {
   const submit = document.querySelector('#submit-spoken-answer');
   if (!submit) return;
   submit.hidden = usesTextAnswer() || state.retryVoiceAnswer || !(
-    spokenAnswer() || (state.recordedSpeech?.hasRecording && state.recordedSpeech.heardSpeech)
+    state.recordedSpeech?.hasRecording
   );
   submit.disabled = state.processingAnswer || !['LISTENING', 'USER_SPEAKING'].includes(state.interviewState);
 }
@@ -685,8 +682,6 @@ function stopListening() {
 function pauseListening() {
   clearSilenceTimer();
   state.listeningAcknowledgments?.pause();
-  state.transcript = spokenAnswer();
-  state.interimTranscript = '';
   state.speechRecognition?.stop();
   state.recordedSpeech?.pause();
 }
@@ -708,8 +703,7 @@ function isQuestionEcho(transcript) {
   const words = normalizeSpeechText(transcript).split(' ');
   return words.length <= normalizeSpeechText(question).split(' ').length + 2 && speechSimilarity(transcript, question) > 0.8;
 }
-function spokenAnswer() { return [state.transcript, state.interimTranscript].filter(Boolean).join(' ').trim(); }
-function voiceAnswerDraft() { return [spokenAnswer(), state.recordingPreview].filter(Boolean).join(' '); }
+function voiceAnswerDraft() { return state.transcript || state.recordingPreview || ''; }
 function answerDurationSeconds() {
   return state.answerStartedAt ? Math.min(3600, Math.round((performance.now() - state.answerStartedAt) / 1000)) : null;
 }
@@ -727,7 +721,6 @@ function setActiveQuestion(question) {
     answerMode: question.answer_mode || 'speech',
     answerDraft: '',
     transcript: '',
-    interimTranscript: '',
     recordingPreview: '',
     pendingRecording: null,
     retryVoiceAnswer: false,
@@ -745,18 +738,6 @@ function showInterviewResults() {
   state.view = 'results';
   render();
   loadUserData();
-}
-
-function scheduleAnswerSubmission() {
-  clearSilenceTimer();
-  const hasAnswer = Boolean(spokenAnswer());
-  const pause = state.interimTranscript ? INTERIM_ANSWER_SILENCE_TIMEOUT_MS : ANSWER_SILENCE_TIMEOUT_MS;
-  state.silenceTimer = setTimeout(() => {
-    state.silenceTimer = null;
-    if (!['LISTENING', 'USER_SPEAKING'].includes(state.interviewState)) return;
-    if (hasAnswer) submitVoiceAnswer();
-    else updateRealtimeStatus('Take your time. I’m listening.');
-  }, hasAnswer ? pause : VOICE_SILENCE_TIMEOUT_MS);
 }
 
 function beginListening() {
@@ -785,57 +766,26 @@ function beginListening() {
     setRealtimeState('LISTENING', 'Your answer is ready to retry.');
     return;
   }
-  if (state.preferRecording) {
-    beginRecordedAnswer();
-    return;
-  }
+  beginRecordedAnswer();
+}
+
+function updateRecordingPreview(text) {
+  if (!['LISTENING', 'USER_SPEAKING'].includes(state.interviewState) || state.processingAnswer) return;
+  const preview = text.trim();
+  if (!preview || containsQuestionPlayback(preview)) return;
+  state.recordingPreview = preview;
   updateRealtimeTranscript();
-  setRealtimeState('LISTENING', 'Listening...');
-  scheduleAnswerSubmission();
-  state.speechRecognition.start({
-    onStart: () => { state.microphoneStatus = 'LISTENING'; updateRealtimeStatus('Listening...'); },
-    onInterim: transcript => {
-      if (usesTextAnswer() || state.micPaused || state.processingAnswer || isQuestionEcho(transcript)
-          || state.listeningAcknowledgments?.isEcho(transcript)) return;
-      state.interimTranscript = transcript;
-      state.microphoneStatus = 'USER_SPEAKING';
-      setRealtimeState('USER_SPEAKING', 'Listening...');
-      updateRealtimeTranscript();
-      scheduleAnswerSubmission();
-      noteListeningSpeech();
-    },
-    onFinal: transcript => {
-      if (usesTextAnswer() || state.micPaused || state.processingAnswer || state.listeningAcknowledgments?.isEcho(transcript)) return;
-      if (isQuestionEcho(transcript)) {
-        console.log('[echo-filter] discarded STT result matching question');
-        return;
-      }
-      state.transcript = `${state.transcript} ${transcript}`.trim();
-      state.interimTranscript = '';
-      state.microphoneStatus = 'USER_SPEAKING';
-      setRealtimeState('USER_SPEAKING', 'Listening...');
-      updateRealtimeTranscript();
-      scheduleAnswerSubmission();
-      noteListeningSpeech();
-    },
-    onEnd: () => {
-      if (spokenAnswer()) {
-        if (!state.silenceTimer) scheduleAnswerSubmission();
-      }
-      else beginRecordedAnswer();
-    },
-    onError: beginRecordedAnswer,
-  });
+}
+
+function startBrowserPreview() {
+  if (state.recordingPreview || state.micPaused || !state.recordedSpeech?.hasRecording) return;
+  state.speechRecognition.start({ onTranscript: updateRecordingPreview });
 }
 
 function beginRecordedAnswer() {
   if (state.view !== 'interview' || usesTextAnswer() || state.processingAnswer || state.micPaused) return;
-  state.preferRecording = true;
   clearSilenceTimer();
   state.listeningAcknowledgments?.pause();
-  state.speechRecognition?.stop();
-  state.transcript = spokenAnswer();
-  state.interimTranscript = '';
   if (state.pendingRecording) {
     setRealtimeState('LISTENING', 'Your recording is ready to retry.');
     return;
@@ -848,30 +798,40 @@ function beginRecordedAnswer() {
     recordingFailed();
     return;
   }
-  if (!state.recordedSpeech.hasRecording) state.recordingPreview = '';
+  setRealtimeState('LISTENING', 'Recording… Pause briefly to finish or select Submit answer.');
   try {
-    if (state.recordedSpeech.hasRecording) state.recordedSpeech.resume();
-    else state.recordedSpeech.start(state.microphoneStream, {
-      silenceMs: ANSWER_SILENCE_TIMEOUT_MS,
-      onSpeech: () => {
-        state.recordingPreview = '';
-        clearSilenceTimer();
-        setRealtimeState('USER_SPEAKING', 'Listening to your answer…');
-      },
-      onSpeechActivity: noteListeningSpeech,
-      onTranscript: text => {
-        if (!usableTranscript(text)) return;
-        state.recordingPreview = text.trim();
-        updateRealtimeTranscript();
-      },
-      onSilence: submitRecordedAnswer,
-      onIdleLimit: () => {
-        state.recordedSpeech.stop();
-        beginRecordedAnswer();
-      },
-      onError: recordingFailed,
-    });
-    setRealtimeState('LISTENING', 'Listening… Your answer will submit automatically.');
+    if (state.recordedSpeech.hasRecording) {
+      state.recordedSpeech.resume();
+    } else {
+      state.recordingPreview = '';
+      state.useBrowserPreview = !state.useLivePreview;
+      state.recordedSpeech.start(state.microphoneStream, {
+        silenceMs: state.answerSilenceMs,
+        livePreview: state.useLivePreview,
+        onSpeech: () => {
+          clearSilenceTimer();
+          setRealtimeState('USER_SPEAKING', 'Listening to your answer…');
+        },
+        onSpeechActivity: noteListeningSpeech,
+        onTranscript: updateRecordingPreview,
+        onPreviewUnavailable: () => {
+          state.useBrowserPreview = true;
+          startBrowserPreview();
+        },
+        onSilence: () => submitRecordedAnswer(),
+        onIdleLimit: () => {
+          state.recordedSpeech.stop();
+          beginRecordedAnswer();
+        },
+        onLimit: () => {
+          showToast('Recording limit reached', 'Review your answer after transcription.');
+          submitRecordedAnswer({ review: true });
+        },
+        onInterrupted: () => submitRecordedAnswer({ review: true }),
+        onError: recordingFailed,
+      });
+    }
+    if (state.useBrowserPreview) startBrowserPreview();
     updateRealtimeTranscript();
     if (!state.recordedSpeech.heardSpeech) {
       state.silenceTimer = setTimeout(() => updateRealtimeStatus('Take your time. I’m listening.'), VOICE_SILENCE_TIMEOUT_MS);
@@ -908,119 +868,73 @@ async function retryTransientInterviewRequest(send, signal) {
   }
 }
 
-async function transcribeRecording(capture, interviewSignal, refine = false) {
-  const language = state.language;
-  return requestWithTimeout(async signal => {
-    const send = () => voiceApi.transcribe(capture, signal, language, refine);
-    const result = refine ? await send() : await retryTransientInterviewRequest(send, signal);
-    return result.text?.trim() || '';
-  }, refine ? TRANSCRIPT_REFINEMENT_TIMEOUT_MS : TRANSCRIPTION_TIMEOUT_MS, interviewSignal);
+function containsQuestionPlayback(text) {
+  const normalized = normalizeSpeechText(text);
+  return isQuestionEcho(text) || [state.remoteQuestion, state.welcomeText].some(playback => {
+    if (!playback) return false;
+    const phrase = normalizeSpeechText(playback);
+    return phrase.split(' ').length >= 4 && ` ${normalized} `.includes(` ${phrase} `);
+  });
 }
 
-function usableTranscript(text) {
-  return Boolean(text?.trim() && !isQuestionEcho(text) && !state.listeningAcknowledgments?.isEcho(text));
-}
-
-async function refineRecording(capture, liveResult, signal) {
-  const refinement = new AbortController();
-  const abort = () => refinement.abort();
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    return await Promise.any([
-      transcribeRecording(capture, refinement.signal, true).then(text => {
-        if (!usableTranscript(text)) throw new Error('No refined transcript.');
-        return text;
-      }),
-      liveResult.then(async result => {
-        if (!result.accepted) throw new Error('No reliable live transcript.');
-        await new Promise(resolve => setTimeout(resolve, REFINEMENT_GRACE_MS));
-        return result.text;
-      }),
-    ]).catch(() => '');
-  } finally {
-    abort();
-    signal.removeEventListener('abort', abort);
-  }
-}
-
-async function submitRecordedAnswer() {
+async function submitRecordedAnswer({ review = false } = {}) {
   if (state.view !== 'interview' || state.processingAnswer || usesTextAnswer()
-      || (state.micPaused && !state.pendingRecording && !state.recordedSpeech?.heardSpeech)) return;
+      || (!state.pendingRecording && !state.recordedSpeech?.hasRecording)) return;
   const controller = new AbortController();
   state.transcriptionRequest = controller;
   clearSilenceTimer();
-  state.listeningAcknowledgments?.pause();
+  state.speechRecognition?.stop();
   state.processingAnswer = true;
   state.retryVoiceAnswer = false;
-  setRealtimeState('PROCESSING_ANSWER', 'Finishing your transcript…');
+  setRealtimeState('PROCESSING_ANSWER', 'Finishing your recording…');
   updateRealtimeTranscript();
   try {
     const retrying = Boolean(state.pendingRecording);
     const capture = state.pendingRecording || await state.recordedSpeech.finish();
     if (state.transcriptionRequest !== controller) return;
-    state.pendingRecording = capture?.recording?.size ? capture : null;
-    let transcript = '';
-    if (!retrying) {
-      const liveResult = Promise.resolve(capture?.liveResult).then(result => {
-        const text = usableTranscript(result?.text) ? result.text.trim() : '';
-        const lowConfidence = Number.isFinite(result?.confidence) && result.confidence < MIN_TRANSCRIPT_CONFIDENCE;
-        return { text, accepted: Boolean(text && !lowConfidence) };
-      });
-      if (state.pendingRecording && state.refineRecordedTranscription) {
-        transcript = await refineRecording(capture, liveResult, controller.signal);
-      }
-      if (state.transcriptionRequest !== controller) return;
-      if (!transcript) {
-        const result = await liveResult;
-        if (state.transcriptionRequest !== controller) return;
-        if (result.accepted) transcript = result.text;
-        else if (result.text || state.recordingPreview) {
-          state.recordingPreview = result.text || state.recordingPreview;
-          state.processingAnswer = false;
-          state.retryVoiceAnswer = Boolean(state.pendingRecording);
-          setRealtimeState('LISTENING', 'Your transcript is ready to review.');
-          updateRealtimeTranscript();
-          return;
-        }
-      }
-    }
-    if (!transcript && state.pendingRecording) {
-      updateRealtimeStatus('Transcribing the saved recording…');
-      transcript = await transcribeRecording(capture, controller.signal);
-      if (!usableTranscript(transcript)) transcript = '';
-    }
+    if (!capture?.recording?.size) throw new Error('No complete recording is available.');
+    state.pendingRecording = { ...capture, review: review || capture.review || capture.interrupted };
+    if (!retrying && !state.pendingRecording.review && state.speaker) state.listeningAcknowledgments?.acknowledge();
+    updateRealtimeStatus('Transcribing your answer with Whisper…');
+    const result = await requestWithTimeout(signal => voiceApi.transcribe(capture.recording, {
+      signal, language: state.language, interviewId: state.interviewId,
+    }), capture.durationMs >= 29000 ? LONG_TRANSCRIPTION_TIMEOUT_MS : TRANSCRIPTION_TIMEOUT_MS, controller.signal);
     if (state.transcriptionRequest !== controller) return;
-    if (!transcript && state.recordingPreview) throw new Error('The final transcript was empty.');
-    state.pendingRecording = null;
-    state.transcriptionRequest = null;
-    state.processingAnswer = false;
-    state.recordingPreview = '';
-    state.transcript = [state.transcript, transcript].filter(Boolean).join(' ').trim();
-    if (state.transcript) await submitVoiceAnswer();
-    else {
-      showToast('No speech detected', 'Try speaking again or type your answer.');
-      beginListening();
+    const transcript = result.text?.trim();
+    if (!transcript || !/[\p{L}\p{N}]/u.test(transcript)) {
+      const error = new Error('Whisper did not recognize any speech.');
+      error.status = 422;
+      throw error;
     }
+    state.transcript = transcript;
+    state.processingAnswer = false;
+    state.transcriptionRequest = null;
+    if (result.needs_review || state.pendingRecording.review || containsQuestionPlayback(transcript)) {
+      state.retryVoiceAnswer = true;
+      setRealtimeState('LISTENING', 'Review your transcript before submitting.');
+      updateRealtimeTranscript();
+      return;
+    }
+    state.pendingRecording = null;
+    state.recordingPreview = '';
+    await submitInterviewTurn(transcript);
   } catch (error) {
     if (state.transcriptionRequest !== controller) return;
     state.processingAnswer = false;
-    const hasDraft = Boolean(state.recordingPreview);
-    if ([413, 415, 422].includes(error.status) || !state.pendingRecording) {
-      state.pendingRecording = null;
-      if (hasDraft) activateTextInput(true);
-      else beginListening();
-    } else {
+    if ([413, 415, 422].includes(error.status)) state.pendingRecording = null;
+    if (state.pendingRecording) {
       state.retryVoiceAnswer = true;
-      setRealtimeState('LISTENING', hasDraft ? 'Your transcript is ready to review.' : 'Your recording is ready to retry.');
+      setRealtimeState('LISTENING', 'Your recording is ready to retry.');
+    } else if (voiceAnswerDraft()) {
+      activateTextInput(true);
+    } else {
+      beginListening();
     }
     updateRealtimeTranscript();
-    const message = error.name === 'TimeoutError' ? 'Transcription timed out. Please retry.' : normalizeApiError(error);
-    if (hasDraft) showToast('Transcript kept as a draft', state.sttFallback
-      ? 'Review and submit your draft.'
-      : 'Use Edit transcript to review what we heard, or retry the recording.');
-    else showToast('Could not transcribe your answer', message);
+    showToast('Could not transcribe your answer', normalizeApiError(error));
   } finally {
     if (state.transcriptionRequest === controller) state.transcriptionRequest = null;
+    state.listeningAcknowledgments?.pause();
   }
 }
 
@@ -1050,20 +964,15 @@ function speakCurrentQuestion() {
   });
 }
 
-async function submitVoiceAnswer() {
+async function submitTypedAnswer() {
   const manualInput = document.querySelector('#manual-answer-input');
-  const typing = usesTextAnswer();
-  const answerText = (typing ? manualInput?.value || state.answerDraft || '' : spokenAnswer()).trim();
+  const answerText = (manualInput?.value || '').trim();
   if (state.processingAnswer || !state.currentQuestionId || !answerText) return;
   if (state.answerMode !== 'code' && (!/[\p{L}\p{N}]/u.test(answerText) || isQuestionEcho(answerText))) {
-    showToast('Please try your answer again', 'Take your time. The interviewer is ready.');
-    state.transcript = '';
-    state.interimTranscript = '';
-    state.retryVoiceAnswer = false;
-    beginListening();
+    showToast('Please try your answer again', 'Enter your own answer before submitting.');
     return;
   }
-  if (typing) state.answerDraft = answerText;
+  state.answerDraft = answerText;
   await submitInterviewTurn(answerText);
 }
 
@@ -1147,8 +1056,10 @@ async function initializeRealtimeInterview() {
   const initialQuestionId = state.currentQuestionId;
   state.speechRecognition = new BrowserSpeechToTextProvider(state.language);
   state.recordedSpeech = new RecordedSpeechProvider(state.language);
-  state.preferRecording = !state.speechRecognition.available;
-  state.refineRecordedTranscription = false;
+  state.useLivePreview = false;
+  state.useBrowserPreview = true;
+  state.recordedTranscriptionAvailable = true;
+  state.answerSilenceMs = DEFAULT_ANSWER_SILENCE_MS;
   state.textToSpeech = new BrowserTextToSpeechProvider(state.language);
   if (state.interviewerVoice) state.textToSpeech.preferServer = true;
   state.listeningAcknowledgments = new ListeningAcknowledgments(state.interviewId, state.language);
@@ -1161,16 +1072,17 @@ async function initializeRealtimeInterview() {
   }), 1500, signal).catch(() => null);
   if (signal.aborted) return;
   if (settings?.use_server_synthesis) state.textToSpeech.preferServer = true;
-  state.refineRecordedTranscription = Boolean(settings?.refine_recorded_transcription);
-  if (state.language === 'hi' && state.refineRecordedTranscription && state.recordedSpeech.available) {
-    state.preferRecording = true;
-  }
+  state.useLivePreview = Boolean(settings?.use_live_transcription);
+  state.useBrowserPreview = !state.useLivePreview;
+  state.answerSilenceMs = settings?.answer_silence_ms || DEFAULT_ANSWER_SILENCE_MS;
+  state.recordedTranscriptionAvailable = settings?.recorded_transcription_available !== false;
+  if (!state.recordedTranscriptionAvailable) activateTextInput();
   if (settings?.welcome_text) {
     state.welcomeText = settings.welcome_text;
     const welcome = document.querySelector('#interview-welcome');
     if (welcome) welcome.textContent = state.welcomeText;
   }
-  if (state.currentQuestionId === initialQuestionId && state.interviewState === 'IDLE') speakCurrentQuestion();
+  if (state.currentQuestionId === initialQuestionId && !state.processingAnswer) speakCurrentQuestion();
 }
 
 async function requestPracticeMicrophone() {
@@ -1199,8 +1111,8 @@ async function requestPracticeMicrophone() {
     for (const track of stream.getAudioTracks()) {
       track.addEventListener('ended', () => {
         if (signal.aborted || state.microphoneStream !== stream || usesTextAnswer()) return;
-        if (state.recordedSpeech?.heardSpeech && state.recordedSpeech.hasRecording && !state.micPaused) {
-          submitRecordedAnswer();
+        if (state.recordedSpeech?.hasRecording) {
+          submitRecordedAnswer({ review: true });
         } else {
           activateTextInput();
         }
@@ -1251,7 +1163,7 @@ function activateTextInput(focus = false) {
 }
 
 async function toggleMicrophone() {
-  if (state.processingAnswer || state.answerMode === 'code' || state.microphoneStatus === 'MIC_STARTING') return;
+  if (state.processingAnswer || !state.recordedTranscriptionAvailable || state.answerMode === 'code' || state.microphoneStatus === 'MIC_STARTING') return;
   if (!state.sttFallback && state.microphoneStream && !state.micPaused) {
     state.micPaused = true;
     pauseListening();
@@ -1347,7 +1259,7 @@ function updateRealtimeMediaUi() {
   state.microphoneStream?.getAudioTracks().forEach(track => { track.enabled = micActive && !playingQuestion; });
   const controls = [
     ['#camera-toggle', cameraOn, state.cameraStatus === 'CAMERA_STARTING'],
-    ['#retry-mic', micActive, state.answerMode === 'code' || state.processingAnswer || state.microphoneStatus === 'MIC_STARTING'],
+    ['#retry-mic', micActive, !state.recordedTranscriptionAvailable || state.answerMode === 'code' || state.processingAnswer || state.microphoneStatus === 'MIC_STARTING'],
     ['#speaker-toggle', state.speaker && Boolean(state.textToSpeech?.available), !state.textToSpeech?.available],
   ];
   for (const [selector, active, disabled] of controls) {
@@ -1874,17 +1786,14 @@ function bindEvents() {
 function bindInterviewAnswerEvents() {
   document.querySelector('#repeat-question')?.addEventListener('click', speakCurrentQuestion);
   document.querySelector('#skip-question')?.addEventListener('click', () => submitInterviewTurn('', true));
-  document.querySelector('#submit-spoken-answer')?.addEventListener('click', () => {
-    if (state.recordedSpeech?.hasRecording) submitRecordedAnswer();
-    else submitVoiceAnswer();
-  });
+  document.querySelector('#submit-spoken-answer')?.addEventListener('click', () => submitRecordedAnswer());
   document.querySelector('#type-answer')?.addEventListener('click', () => activateTextInput(true));
   document.querySelector('#retry-voice-answer')?.addEventListener('click', () => {
     if (state.pendingRecording) submitRecordedAnswer();
-    else submitVoiceAnswer();
+    else if (state.transcript) submitInterviewTurn(state.transcript);
   });
   document.querySelector('#manual-answer-input')?.addEventListener('input', event => { state.answerDraft = event.target.value; });
-  document.querySelector('#manual-answer')?.addEventListener('submit', event => { event.preventDefault(); submitVoiceAnswer(); });
+  document.querySelector('#manual-answer')?.addEventListener('submit', event => { event.preventDefault(); submitTypedAnswer(); });
 }
 async function handleFile(file) {
   if (!file || state.resumeUploading) return;

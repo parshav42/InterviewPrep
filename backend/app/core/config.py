@@ -17,6 +17,7 @@ HINDI_VOICE_MODEL_NAME = "vosk-model-small-hi-0.22"
 VOICE_DATA_ROOT = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "InterviewPrep"
 DEFAULT_INTERVIEWER_NAME = "Satish Khoche"
 InterviewLanguage = Literal["en", "hi"]
+WhisperModel = Literal["whisper-large-v3", "whisper-large-v3-turbo"]
 
 
 class InterviewerVoice(StrEnum):
@@ -85,7 +86,10 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     groq_model: str = "openai/gpt-oss-120b"
     groq_max_tokens: int = 4096
-    groq_transcription_enabled: bool = False
+    groq_transcription_enabled: bool = True
+    groq_transcription_model: WhisperModel = "whisper-large-v3"
+    groq_transcription_timeout_seconds: float = Field(default=8, ge=0.1, le=10)
+    voice_answer_silence_ms: int = Field(default=1850, ge=1500, le=2000)
     verda_inference_api_key: SecretStr | None = None
     verda_model: str = "deepseek-4-1-flash-1017"
     verda_max_tokens: int = 2048

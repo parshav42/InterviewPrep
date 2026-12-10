@@ -2,6 +2,7 @@ import asyncio
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
+from pathlib import Path
 import json
 from uuid import UUID
 import wave
@@ -14,7 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.api import interviews, voice
 from app.core.config import get_settings
 from app.db.database import SessionLocal
-from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
+from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus, Resume
 from app.services.interview_questions import INTERVIEW_CLOSING_TEXT
 from tests.session_helpers import auth_headers, login_account, register_account, session_headers
 from tests.test_resumes import pdf_bytes
@@ -75,74 +76,179 @@ def test_live_transcription_checks_session_and_origin_and_accepts_audio_as_it_ar
     assert languages == ["en", "hi"]
 
 
-def test_optional_groq_transcription_sends_only_the_answer_and_falls_back(client, monkeypatch):
-    settings = get_settings().model_copy(update={"groq_api_key": SecretStr("test-groq-key")})
-    monkeypatch.setattr(voice, "get_settings", lambda: settings)
-    monkeypatch.setattr("app.main.get_settings", lambda: settings)
-    samples = b"\x01\x00" * 8000
+VOICE_FIXTURE = Path(__file__).parent / "fixtures" / "voice" / "indian-english.ogg"
+
+
+def wav_recording(pcm: bytes) -> bytes:
     audio = BytesIO()
     with wave.open(audio, "wb") as wav_file:
         wav_file.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        wav_file.writeframes(b"\x00\x00" * 16000 + samples)
+        wav_file.writeframes(pcm)
+    return audio.getvalue()
+
+
+def use_mock_whisper(client, monkeypatch, handler, **overrides):
+    settings = get_settings().model_copy(update={
+        "groq_api_key": SecretStr("test-groq-key"), "groq_transcription_enabled": True, **overrides,
+    })
+    monkeypatch.setattr(voice, "get_settings", lambda: settings)
+    monkeypatch.setattr("app.main.get_settings", lambda: settings)
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(client.app.state, "transcription_client", upstream)
+    return settings, upstream
+
+
+def test_whisper_uses_the_full_recording_and_owned_interview_vocab(client, monkeypatch, caplog):
     calls = []
-    local = []
-    upstream_status = 200
+    pcm = voice.decode_recording(VOICE_FIXTURE.read_bytes(), "ogg")
+    samples = bytes(32000) + pcm + bytes(16000)
 
     def groq(request):
-        calls.append(request)
+        assert str(request.url) == "https://api.groq.com/openai/v1/audio/transcriptions"
+        assert request.headers["Authorization"] == "Bearer test-groq-key"
         body = BytesParser(policy=policy.default).parsebytes(
             f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode() + request.content,
         )
         parts = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True) for part in body.iter_parts()}
-        with wave.open(BytesIO(parts["file"]), "rb") as wav_file:
+        with wave.open(BytesIO(parts.pop("file")), "rb") as wav_file:
+            assert wav_file.getnchannels() == 1 and wav_file.getframerate() == 16000
             assert wav_file.readframes(wav_file.getnframes()) == samples
-        assert request.headers["Authorization"] == "Bearer test-groq-key"
-        if parts["language"] == b"hi":
-            assert parts["model"] == b"whisper-large-v3"
-            assert b"English terms" in parts["prompt"]
-        else:
-            assert parts["model"] == b"whisper-large-v3-turbo"
-        return httpx.Response(upstream_status, json={"text": "Cloud transcript"})
+        calls.append({name: part.decode() for name, part in parts.items()})
+        return httpx.Response(200, json={"text": "Private candidate transcript.", "segments": [{"avg_logprob": -0.2}]})
 
-    def transcribe_locally(self, recording, content_type, speech_start_ms, language):
-        assert language == "en"
-        local.append(speech_start_ms)
-        assert self.decode_audio(recording, voice.AUDIO_FORMATS[content_type], speech_start_ms) == samples
-        return "Local transcript"
+    settings, upstream = use_mock_whisper(client, monkeypatch, groq)
+    caplog.set_level("INFO", logger="app.api.voice")
+    caplog.set_level("INFO", logger="app.services.voice_service")
+    owner = auth_headers(client, "whisper-owner@example.com")
+    other = auth_headers(client, "whisper-other@example.com")
+    resume = client.post("/api/resumes/upload", headers=owner, files={"file": ("resume.pdf", pdf_bytes(), "application/pdf")}).json()
+    with SessionLocal() as db:
+        db.get(Resume, UUID(resume["id"])).parsed_profile_json = {
+            "skills": ["Python", "LangGraph", "hidden@example.com"], "frameworks": ["FastAPI"],
+        }
+        db.commit()
+    assert client.put("/api/user/target-role", headers=owner, json={"target_role": "Kubernetes Engineer"}).status_code == 200
+    interview = client.post("/api/interviews", headers=owner, json={
+        "resume_id": resume["id"], "interview_type": "Technical", "difficulty": "Intermediate",
+        "duration_target_minutes": 5, "language": "hi",
+    }).json()
+    files = {"audio": ("answer.wav", wav_recording(samples), "audio/wav")}
+    data = {"interview_id": interview["id"], "language": "en", "speech_start_ms": "1000"}
+    try:
+        assert client.post("/api/voice/transcribe", headers=other, files=files, data=data).status_code == 404
+        assert not calls
+        assert client.post("/api/voice/transcribe", headers=owner, files=files, data=data).json() == {
+            "text": "Private candidate transcript.", "needs_review": False,
+        }
+        assert calls[0]["model"] == "whisper-large-v3"
+        assert calls[0]["language"] == "hi"
+        assert calls[0]["temperature"] == "0" and calls[0]["response_format"] == "verbose_json"
+        for term in ("Python", "LangGraph", "FastAPI", "Kubernetes"):
+            assert term in calls[0]["prompt"]
+        assert "hidden@example.com" not in calls[0]["prompt"]
 
-    monkeypatch.setattr(voice, "GroqTranscriptionProvider", lambda settings: GroqTranscriptionProvider(
-        settings, transport=httpx.MockTransport(groq),
-    ))
-    monkeypatch.setattr(voice.VoskSpeechProvider, "transcribe_audio", transcribe_locally)
-    headers = auth_headers(client, "optional-transcription@example.com")
+        settings.groq_transcription_model = "whisper-large-v3-turbo"
+        assert client.post("/api/voice/transcribe", headers=owner, files=files, data={"language": "en"}).status_code == 200
+        assert calls[1]["model"] == "whisper-large-v3-turbo" and calls[1]["language"] == "en"
+        assert client.get("/health/voice").json() == {
+            "recorded_transcription": "groq", "model": "whisper-large-v3-turbo",
+        }
+        settings.groq_transcription_enabled = False
+        assert client.post("/api/voice/transcribe", headers=owner, files=files, data=data).status_code == 503
+        assert len(calls) == 2
+        assert client.get("/api/voice/settings", headers=owner).json()["recorded_transcription_available"] is False
+        assert client.get("/health/voice").json()["recorded_transcription"] == "unavailable"
+    finally:
+        client.portal.call(upstream.aclose)
+    assert "Private candidate transcript" not in caplog.text
+    assert "test-groq-key" not in caplog.text
+    assert '"audio_seconds":' in caplog.text and '"latency_ms":' in caplog.text and '"retry_count": 0' in caplog.text
 
-    def transcribe(offset=1000, language="en", refine=False):
-        return client.post("/api/voice/transcribe", headers=headers, data={
-            "speech_start_ms": offset, "language": language, "refine": str(refine).lower(),
-        }, files={
-            "audio": ("answer.wav", audio.getvalue(), "audio/wav"),
-        })
 
-    assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is True
-    assert client.get("/api/voice/settings", headers=headers).json()["refine_recorded_transcription"] is False
-    assert client.get("/health/voice").json() == {"recorded_transcription": "vosk"}
-    assert transcribe().json() == {"text": "Local transcript"}
-    assert local == [1000] and not calls
+def test_whisper_retries_transient_failures_and_rejects_unusable_audio(client, monkeypatch):
+    outcomes = iter([
+        "timeout",
+        200,
+        429,
+        503,
+        503,
+        "offline",
+        200,
+        "empty",
+        "noise",
+        "uncertain",
+    ])
+    requests = []
 
-    settings.groq_transcription_enabled = True
-    assert client.get("/api/voice/settings", headers=headers).json()["use_live_transcription"] is True
-    assert client.get("/api/voice/settings", headers=headers).json()["refine_recorded_transcription"] is True
-    assert client.get("/health/voice").json() == {"recorded_transcription": "groq"}
-    assert transcribe().json() == {"text": "Cloud transcript"}
-    assert local == [1000] and len(calls) == 1
-    assert transcribe(language="hi", refine=True).json() == {"text": "Cloud transcript"}
-    assert transcribe(-1).status_code == 422
+    async def groq(request):
+        requests.append(request)
+        outcome = next(outcomes)
+        if outcome == "timeout":
+            await asyncio.sleep(2)
+        if outcome == "offline":
+            raise httpx.ConnectError("Connection interrupted", request=request)
+        if outcome == 429:
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        if outcome == "empty":
+            return httpx.Response(200, json={"text": "…"})
+        if outcome == "noise":
+            return httpx.Response(200, json={"text": "Spurious text", "segments": [{"no_speech_prob": 0.9}]})
+        if outcome == "uncertain":
+            return httpx.Response(200, json={"text": "I tested it. I tested it.", "segments": [{"avg_logprob": -1.4}]})
+        return httpx.Response(outcome, json={"text": "I built a service."})
 
-    upstream_status = 429
-    assert transcribe(language="hi", refine=True).status_code == 503
-    assert local == [1000]
-    assert transcribe().json() == {"text": "Local transcript"}
-    assert local == [1000, 1000] and len(calls) == 4
+    _, upstream = use_mock_whisper(client, monkeypatch, groq, groq_transcription_timeout_seconds=0.4)
+    owner = auth_headers(client, "whisper-retry@example.com")
+
+    def post(audio=VOICE_FIXTURE.read_bytes(), mime="audio/ogg"):
+        return client.post("/api/voice/transcribe", headers=owner, files={"audio": ("answer", audio, mime)})
+
+    try:
+        assert post().status_code == 200 and len(requests) == 2
+        limited = post()
+        assert limited.status_code == 429 and limited.headers["Retry-After"] == "60" and len(requests) == 3
+        assert post().status_code == 503 and len(requests) == 5
+        assert post().status_code == 200 and len(requests) == 7
+        assert post().status_code == 422 and post().status_code == 422
+        assert post().json() == {"text": "I tested it. I tested it.", "needs_review": True}
+        assert post(b"", "audio/wav").status_code == 422
+        assert post(wav_recording(bytes(48000)), "audio/wav").status_code == 422
+        assert post(b"bad audio", "audio/wav").status_code == 422
+        assert post(b"bad audio", "text/plain").status_code == 415
+        assert len(requests) == 10
+    finally:
+        client.portal.call(upstream.aclose)
+
+
+def test_long_recording_keeps_the_tail_and_overlong_audio_is_rejected(client, monkeypatch):
+    pcm = voice.decode_recording(VOICE_FIXTURE.read_bytes(), "ogg")
+    recording = bytes(32000 * 125) + pcm
+    uploaded_seconds = []
+
+    def groq(request):
+        body = BytesParser(policy=policy.default).parsebytes(
+            f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode() + request.content,
+        )
+        file = next(part for part in body.iter_parts() if part.get_filename())
+        assert file.get_content_type() == "audio/flac"
+        decoded = voice.decode_recording(file.get_payload(decode=True), "flac")
+        uploaded_seconds.append(len(decoded) / (2 * 16000))
+        assert decoded == recording
+        return httpx.Response(200, json={"text": "The recording reached the final words."})
+
+    _, upstream = use_mock_whisper(client, monkeypatch, groq)
+    headers = auth_headers(client, "whisper-long@example.com")
+    try:
+        assert client.post("/api/voice/transcribe", headers=headers, files={
+            "audio": ("long.wav", wav_recording(recording), "audio/wav"),
+        }).status_code == 200
+        assert uploaded_seconds[0] > 125
+        assert client.post("/api/voice/transcribe", headers=headers, files={
+            "audio": ("overlong.wav", wav_recording(bytes(32000 * 301) + pcm), "audio/wav"),
+        }).status_code == 422
+        assert len(uploaded_seconds) == 1
+    finally:
+        client.portal.call(upstream.aclose)
 
 
 def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monkeypatch):
@@ -172,14 +278,14 @@ def test_elevenlabs_voice_uses_owned_interview_text_and_falls_back(client, monke
     user_id, owner = register("owner-voice@example.com")
     settings_response = client.get("/api/voice/settings", headers=owner).json()
     assert settings_response["use_server_synthesis"] is False
-    assert settings_response["use_live_transcription"] is True
+    assert isinstance(settings_response["use_live_transcription"], bool)
     assert all(not option["available"] for option in settings_response["interviewer_voices"])
     monkeypatch.setattr(voice, "get_settings", lambda: settings)
     monkeypatch.setattr(voice, "ElevenLabsTextToSpeechProvider", lambda settings, interviewer_voice=None:
         ElevenLabsTextToSpeechProvider(settings, interviewer_voice, transport=httpx.MockTransport(elevenlabs)))
     settings_response = client.get("/api/voice/settings", headers=owner).json()
     assert settings_response["use_server_synthesis"] is True
-    assert settings_response["use_live_transcription"] is True
+    assert isinstance(settings_response["use_live_transcription"], bool)
     for period in ("morning", "afternoon", "evening"):
         settings_response = client.get("/api/voice/settings", headers=owner, params={"period": period})
         assert settings_response.json()["welcome_text"].startswith(f"Good {period}!")

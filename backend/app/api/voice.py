@@ -1,8 +1,10 @@
 import asyncio
+import json
 import logging
 import re
 import subprocess
 from threading import BoundedSemaphore
+from time import perf_counter
 from typing import Annotated, Literal, get_args
 from uuid import UUID
 
@@ -18,7 +20,7 @@ from app.api.dependencies import current_user
 from app.core.config import DEFAULT_INTERVIEWER_NAME, InterviewerVoice, InterviewLanguage, get_settings
 from app.core.sessions import read_session, validate_origin
 from app.db.database import SessionLocal, get_db
-from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus
+from app.db.models.domain import Interview, InterviewQuestion, InterviewStatus, Job, Resume
 from app.db.models.user import User
 from app.services.interview_questions import INTERVIEW_CLOSINGS
 from app.services.voice_service import (
@@ -31,10 +33,12 @@ from app.services.voice_service import (
     ElevenLabsTextToSpeechProvider,
     GroqTranscriptionProvider,
     InvalidVoiceAudio,
-    VoskSpeechProvider,
     VoskTranscription,
+    WhisperUnavailable,
+    decode_recording,
     get_speech_model,
     speech_model_dir,
+    transcription_prompt,
 )
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
@@ -71,7 +75,8 @@ class InterviewerVoiceOption(BaseModel):
 class VoiceSettingsResponse(BaseModel):
     use_server_synthesis: bool
     use_live_transcription: bool
-    refine_recorded_transcription: bool
+    recorded_transcription_available: bool
+    answer_silence_ms: int
     interviewer_voices: list[InterviewerVoiceOption] | None = None
     welcome_text: str | None = None
 
@@ -84,15 +89,16 @@ def voice_settings(
     language: InterviewLanguage = "en",
 ) -> VoiceSettingsResponse:
     settings = get_settings()
+    model_dir = speech_model_dir(settings, language)
     response = VoiceSettingsResponse(
         use_server_synthesis=ElevenLabsTextToSpeechProvider(settings, interviewer_voice).available,
-        use_live_transcription=True,
-        refine_recorded_transcription=GroqTranscriptionProvider(settings).available,
+        use_live_transcription=model_dir.is_dir(),
+        recorded_transcription_available=GroqTranscriptionProvider(settings).available,
+        answer_silence_ms=settings.voice_answer_silence_ms,
     )
     if period:
         response.welcome_text = welcome_message(period, interviewer_voice, language)
-        model_dir = speech_model_dir(settings, language)
-        if model_dir.is_dir():
+        if response.use_live_transcription and response.recorded_transcription_available:
             background_tasks.add_task(warm_transcription_model, language)
     else:
         response.interviewer_voices = [
@@ -150,43 +156,90 @@ def cloud_speech_text(request: SynthesisRequest, user_id: UUID, db: Session) -> 
     return None
 
 
+def interview_transcription_context(
+    db: Session, user: User, interview_id: UUID | None, language: InterviewLanguage,
+) -> tuple[InterviewLanguage, str]:
+    context = []
+    if interview_id is not None:
+        interview = db.scalar(select(Interview).where(Interview.id == interview_id, Interview.user_id == user.id))
+        if interview is None:
+            raise HTTPException(status_code=404, detail="Interview not found.")
+        language = interview.language
+        job = db.get(Job, interview.job_id) if interview.job_id else None
+        resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
+        if job:
+            context.append(job.title)
+        elif user.target_role:
+            context.append(user.target_role)
+        profile = resume.parsed_profile_json if resume and not resume.deleted_at else {}
+        analysis = job.parsed_analysis_json if job else {}
+        for data, fields in (
+            (profile, ("skills", "programming_languages", "frameworks")),
+            (analysis, ("required_skills", "preferred_skills", "technical_topics")),
+        ):
+            for field in fields:
+                entries = (data or {}).get(field)
+                if isinstance(entries, list):
+                    context.extend(item[:100] for item in entries[:40] if isinstance(item, str))
+    return language, transcription_prompt(language, tuple(context))
+
+
 @router.post("/transcribe")
 async def transcribe(
+    request: Request,
     user: Annotated[User, Depends(current_user)],
+    db: Annotated[Session, Depends(get_db)],
     audio: Annotated[UploadFile, File()],
-    speech_start_ms: Annotated[int, Form(ge=0, le=MAX_AUDIO_SECONDS * 1000)] = 0,
     language: Annotated[InterviewLanguage, Form()] = "en",
-    refine: Annotated[bool, Form()] = False,
-) -> dict[str, str]:
-    content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
-    if content_type not in AUDIO_FORMATS:
-        raise HTTPException(status_code=415, detail="This browser's audio format is unsupported.")
-    recording = await audio.read(MAX_AUDIO_BYTES + 1)
-    if len(recording) > MAX_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="This recording is too large. Try a shorter answer.")
-    if not recording:
-        raise HTTPException(status_code=422, detail="No audio was recorded. Please try again.")
+    interview_id: Annotated[UUID | None, Form()] = None,
+) -> dict[str, str | bool]:
+    started = perf_counter()
+    provider = GroqTranscriptionProvider(get_settings(), request.app.state.transcription_client)
+    status, error_category = 200, None
+    audio_bytes, audio_seconds = 0, None
+    audio_format = AUDIO_FORMATS.get((audio.content_type or "").split(";", 1)[0].strip().lower())
     try:
-        provider = GroqTranscriptionProvider(get_settings())
-        if provider.available:
-            pcm = await run_in_threadpool(VoskSpeechProvider.decode_audio, recording, AUDIO_FORMATS[content_type], speech_start_ms)
-            try:
-                text = await provider.transcribe_pcm(pcm, language)
-                if text:
-                    return {"text": text}
-            except httpx.HTTPStatusError as error:
-                logger.warning("Groq transcription failed with status %s", error.response.status_code)
-            except (TimeoutError, httpx.HTTPError, ValueError) as error:
-                logger.warning("Groq transcription failed: %s", type(error).__name__)
-        if refine:
-            raise HTTPException(status_code=503, detail="Transcript refinement is temporarily unavailable.")
-        text = await run_in_threadpool(VoskSpeechProvider().transcribe_audio, recording, content_type, speech_start_ms, language)
+        if audio_format is None:
+            raise HTTPException(status_code=415, detail="This browser's audio format is unsupported.")
+        language, prompt = interview_transcription_context(db, user, interview_id, language)
+        db.rollback()
+        recording = await audio.read(MAX_AUDIO_BYTES + 1)
+        audio_bytes = len(recording)
+        if audio_bytes > MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="This recording is too large. Try a shorter answer.")
+        if not recording:
+            raise HTTPException(status_code=422, detail="No audio was recorded. Please try again.")
+        if not provider.available:
+            raise WhisperUnavailable("not_configured")
+        pcm = await run_in_threadpool(decode_recording, recording, audio_format)
+        audio_seconds = round(len(pcm) / (SAMPLE_RATE * 2), 2)
+        result = await provider.transcribe_pcm(pcm, language, prompt=prompt)
+        return {"text": result.text, "needs_review": result.needs_review}
     except InvalidVoiceAudio as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-        logger.warning("Server transcription failed: %s", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Could not transcribe your recording. Please retry.") from exc
-    return {"text": text}
+        status, error_category = 422, type(exc).__name__
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except WhisperUnavailable as exc:
+        error_category = exc.category
+        status = 429 if exc.status == 429 else 504 if exc.category == "timeout" else 503
+        headers = {"Retry-After": exc.retry_after} if status == 429 and exc.retry_after else None
+        raise HTTPException(status_code=status, detail="Whisper is temporarily unavailable. Retry transcription or type your answer.", headers=headers) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        status, error_category = 503, type(exc).__name__
+        raise HTTPException(status_code=status, detail="Could not process the recording. Please retry.") from exc
+    except asyncio.CancelledError:
+        status, error_category = 499, "cancelled"
+        raise
+    except HTTPException as exc:
+        status, error_category = exc.status_code, {
+            404: "interview_not_found", 413: "audio_too_large", 415: "unsupported_audio", 422: "empty_audio",
+        }.get(exc.status_code, "request_error")
+        raise
+    finally:
+        logger.info("voice_transcription %s", json.dumps({
+            **provider.health(), "language": language, "audio_format": audio_format, "audio_bytes": audio_bytes,
+            "audio_seconds": audio_seconds, "status": status, "error_category": error_category,
+            "latency_ms": round((perf_counter() - started) * 1000),
+        }))
 
 
 def authorize_live_transcription(websocket: WebSocket) -> None:

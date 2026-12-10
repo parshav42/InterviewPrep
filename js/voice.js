@@ -1,27 +1,23 @@
-import { voiceApi } from './api.js?v=workspace-18';
+import { voiceApi } from './api.js?v=workspace-19';
 
 const SPEECH_TAIL_DELAY_MS = 280;
 const SPEECH_START_TIMEOUT_MS = 2500;
 const QUESTION_AUDIO_REQUEST_TIMEOUT_MS = 5000;
-const RECORDING_FINALIZE_TIMEOUT_MS = 1500;
-const MAX_RECORDING_MS = 120000;
+const RECORDING_FINALIZE_TIMEOUT_MS = 4000;
+const MAX_RECORDING_MS = 298000;
 const SPEECH_SAMPLE_MS = 50;
-const MIN_SPEECH_FRAMES = 4;
+const MIN_SPEECH_FRAMES = 3;
 const STEADY_SOUND_MS = 350;
-const RECORDING_PRE_ROLL_MS = 1500;
-const LIVE_TRANSCRIPTION_MAX_FINISH_MS = 2800;
 const LIVE_TRANSCRIPTION_PRE_ROLL_CHUNKS = 8;
 const ACKNOWLEDGMENT_MIN_SPEECH_MS = 5000;
-const ACKNOWLEDGMENT_PAUSE_MS = 240;
 const ACKNOWLEDGMENT_MAX_PLAYBACK_MS = 750;
-const ACKNOWLEDGMENT_ECHO_MS = 1700;
 const ACKNOWLEDGMENTS = [
-  { text: 'Mm-hmm.', echo: /^(?:m+\s*h+m+|h+m+|uh huh)$/ },
-  { text: 'Okay.', echo: /^(?:okay|ok)$/ },
+  { text: 'Mm-hmm.' },
+  { text: 'Okay.' },
 ];
 const HINDI_ACKNOWLEDGMENTS = [
-  { text: 'हम्म।', echo: /^(?:हम्म|हुम्म|हूँ)$/ },
-  { text: 'ठीक है।', echo: /^ठीक है$/ },
+  { text: 'हम्म।' },
+  { text: 'ठीक है।' },
 ];
 
 export class BrowserTextToSpeechProvider {
@@ -171,16 +167,12 @@ export class ListeningAcknowledgments {
     this.cues = language === 'hi' ? HINDI_ACKNOWLEDGMENTS : ACKNOWLEDGMENTS;
     this.clips = new Map();
     this.nextClip = 0;
-    this.echoUntil = 0;
   }
 
   noteSpeech() {
     if (this.played || !window.Audio) return;
     this.speechStartedAt ??= performance.now();
     if (!this.request) this.loadClips();
-    if (performance.now() - this.speechStartedAt < ACKNOWLEDGMENT_MIN_SPEECH_MS) return;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.play(), ACKNOWLEDGMENT_PAUSE_MS);
   }
 
   loadClips() {
@@ -197,7 +189,8 @@ export class ListeningAcknowledgments {
     }
   }
 
-  play() {
+  acknowledge() {
+    if (this.played || this.speechStartedAt == null || performance.now() - this.speechStartedAt < ACKNOWLEDGMENT_MIN_SPEECH_MS) return;
     const cue = this.cues[this.nextClip];
     const clip = this.clips.get(cue);
     if (!clip) return;
@@ -207,15 +200,8 @@ export class ListeningAcknowledgments {
     this.timer = setTimeout(() => this.pause(), ACKNOWLEDGMENT_MAX_PLAYBACK_MS);
     clip.audio.play().then(() => {
       if (this.activeAudio !== clip.audio) return;
-      this.lastCue = cue;
-      this.echoUntil = performance.now() + ACKNOWLEDGMENT_ECHO_MS;
       this.nextClip = (this.nextClip + 1) % this.cues.length;
     }).catch(() => {});
-  }
-
-  isEcho(text) {
-    if (performance.now() >= this.echoUntil) return false;
-    return this.lastCue.echo.test(text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').replace(/\s+/g, ' ').trim());
   }
 
   pause() {
@@ -228,7 +214,6 @@ export class ListeningAcknowledgments {
   reset() {
     this.pause();
     this.played = false;
-    this.echoUntil = 0;
   }
 
   dispose() {
@@ -240,61 +225,59 @@ export class ListeningAcknowledgments {
 }
 
 class LiveTranscription {
-  constructor(onTranscript, language) {
+  constructor(onTranscript, onUnavailable, language) {
     this.onTranscript = onTranscript;
+    this.onUnavailable = onUnavailable;
     this.language = language;
     this.queuedAudio = [];
-    this.result = new Promise(resolve => { this.resolve = resolve; });
-  }
-
-  start(context, source) {
-    this.ready = this.prepare(context, source);
   }
 
   async prepare(context, source) {
-    if (!context.audioWorklet || !window.AudioWorkletNode || !window.WebSocket || context.sampleRate < 16000) return;
+    if (!context.audioWorklet || !window.AudioWorkletNode || !window.WebSocket || context.sampleRate < 16000) {
+      this.stop(true);
+      return;
+    }
     try {
-      await context.audioWorklet.addModule(new URL('./voice-processor.js?v=3', import.meta.url));
+      await context.audioWorklet.addModule(new URL('./voice-processor.js?v=4', import.meta.url));
       if (this.closed) return;
       const node = this.node = new AudioWorkletNode(context, 'voice-processor', {
         channelCount: 1, channelCountMode: 'explicit',
       });
-      node.onprocessorerror = () => this.stop();
+      node.onprocessorerror = () => this.stop(true);
       node.port.onmessage = ({ data }) => this.sendAudio(data);
       node.connect(context.destination);
       source.connect(node);
       if (this.paused) node.port.postMessage('pause');
     } catch {
-      this.stop();
+      this.stop(true);
     }
   }
 
   async begin() {
     await this.ready;
-    if (this.closed || !this.node) {
-      this.stop();
-      return;
-    }
+    if (this.closed || !this.node) return;
     try {
       const socket = this.socket = voiceApi.openLiveTranscription(this.language);
+      this.openTimer = setTimeout(() => this.stop(true), SPEECH_START_TIMEOUT_MS);
       socket.onopen = () => {
+        clearTimeout(this.openTimer);
         for (const buffer of this.queuedAudio) socket.send(buffer);
         this.queuedAudio = [];
       };
-      socket.onclose = () => this.stop();
-      socket.onerror = () => this.stop();
+      socket.onclose = () => this.stop(true);
+      socket.onerror = () => this.stop(true);
       socket.onmessage = event => {
         if (this.closed) return;
         try {
-          const { text, confidence, partial_text } = JSON.parse(event.data);
-          if (typeof partial_text === 'string') this.onTranscript?.(partial_text);
-          if (typeof text === 'string') this.stop({ text, confidence });
+          const { partial_text, text } = JSON.parse(event.data);
+          const preview = partial_text ?? text;
+          if (typeof preview === 'string') this.onTranscript(preview);
         } catch {
-          this.stop();
+          this.stop(true);
         }
       };
     } catch {
-      this.stop();
+      this.stop(true);
     }
   }
 
@@ -302,15 +285,15 @@ class LiveTranscription {
     if (this.closed) return;
     const socket = this.socket;
     if (!socket) {
-      // Keep the start of speech while waiting for the microphone activity detector.
+      // Keep 1.6 seconds of preview audio while the speech detector starts.
       this.queuedAudio.push(data);
       if (this.queuedAudio.length > LIVE_TRANSCRIPTION_PRE_ROLL_CHUNKS) this.queuedAudio.shift();
-    } else if (socket.readyState === WebSocket.CONNECTING && data && this.queuedAudio.length < 25) {
+    } else if (socket.readyState === WebSocket.CONNECTING && this.queuedAudio.length < 25) {
       this.queuedAudio.push(data);
     } else if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 128000) {
-      socket.send(data ?? 'finish');
+      socket.send(data);
     } else {
-      this.stop();
+      this.stop(true);
     }
   }
 
@@ -319,24 +302,15 @@ class LiveTranscription {
     this.node?.port.postMessage(paused ? 'pause' : 'resume');
   }
 
-  finish() {
-    if (this.socket?.readyState !== WebSocket.OPEN) this.stop();
-    if (!this.closed) {
-      this.finishDeadline = setTimeout(() => this.stop(), LIVE_TRANSCRIPTION_MAX_FINISH_MS);
-      this.node.port.postMessage('finish');
-    }
-    return this.result;
-  }
-
-  stop(result = null) {
+  stop(unavailable = false) {
     if (this.closed) return;
     this.closed = true;
-    clearTimeout(this.finishDeadline);
+    clearTimeout(this.openTimer);
     this.node?.port.close();
     this.node?.disconnect();
     this.queuedAudio = [];
-    this.resolve(result);
     if (this.socket?.readyState < WebSocket.CLOSING) this.socket.close();
+    if (unavailable) this.onUnavailable();
   }
 }
 
@@ -348,7 +322,8 @@ export class RecordedSpeechProvider {
   get available() { return Boolean(window.MediaRecorder && (window.AudioContext || window.webkitAudioContext)); }
   get hasRecording() { return Boolean(this.recorder); }
 
-  start(stream, { silenceMs, onSpeech, onSpeechActivity, onTranscript, onSilence, onIdleLimit, onError }) {
+  start(stream, { silenceMs, livePreview, onSpeech, onSpeechActivity, onTranscript, onPreviewUnavailable,
+    onSilence, onIdleLimit, onLimit, onInterrupted, onError }) {
     this.stop();
     const supportedMime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
       .find(mime => MediaRecorder.isTypeSupported?.(mime));
@@ -358,26 +333,33 @@ export class RecordedSpeechProvider {
     });
     this.recorder = recorder;
     this.finishing = false;
-    const parts = [];
-    this.finished = new Promise(resolve => {
-      let failed = false;
-      recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
-      recorder.onstop = () => {
-        if (this.recorder === recorder && !this.finishing) this.stopMonitoring();
-        const mimeType = parts.find(part => part.type)?.type || recorder.mimeType;
-        resolve(failed ? null : new Blob(parts, { type: mimeType }));
-      };
-      recorder.onerror = () => {
-        failed = true;
-        resolve(null);
-        if (this.recorder === recorder && !this.finishing) onError();
-      };
-    });
-    recorder.start();
     this.remainingMs = MAX_RECORDING_MS;
     this.heardSpeech = false;
-    this.speechStartMs = 0;
-    this.onLimit = () => (this.heardSpeech ? onSilence : onIdleLimit)();
+    this.lastSpeechAt = null;
+    const parts = [];
+    const started = performance.now();
+    this.finished = new Promise(resolve => {
+      let interrupted = false;
+      recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
+      recorder.onerror = () => { interrupted = true; };
+      recorder.onstop = () => {
+        const mimeType = parts.find(part => part.type)?.type || recorder.mimeType;
+        const recording = new Blob(parts, { type: mimeType });
+        console.debug('[voice_recording]', {
+          event: 'stop', format: mimeType, audio_bytes: recording.size,
+          elapsed_ms: Math.round(performance.now() - started), interrupted,
+        });
+        resolve({ recording, interrupted, durationMs: performance.now() - started });
+        if (this.recorder === recorder && !this.finishing) {
+          this.stopMonitoring();
+          onInterrupted();
+        }
+      };
+    });
+    // Start at the beginning of the answer window so the final upload includes the initial words.
+    recorder.start(1000);
+    console.debug('[voice_recording]', { event: 'start', format: recorder.mimeType });
+    this.onLimit = () => (this.heardSpeech ? onLimit : onIdleLimit)();
     this.armLimit();
 
     const AudioContext = window.AudioContext || window.webkitAudioContext;
@@ -386,14 +368,18 @@ export class RecordedSpeechProvider {
     analyser.fftSize = 2048;
     this.audioSource = context.createMediaStreamSource(stream);
     this.audioSource.connect(analyser);
-    this.liveTranscription = new LiveTranscription(onTranscript, this.language);
-    this.liveTranscription.start(context, this.audioSource);
+    if (livePreview) {
+      this.liveTranscription = new LiveTranscription(onTranscript, onPreviewUnavailable, this.language);
+      this.liveTranscription.ready = this.liveTranscription.prepare(context, this.audioSource);
+    }
     const samples = new Float32Array(analyser.fftSize);
     let activeFrames = 0;
     let noiseFloor = 0.003;
     let referenceLevel = 0;
     let levelChangedAt = performance.now();
-    let variedAboveNoise = false;
+    let envelopeChanges = 0;
+    let firstSpeechAt = 0;
+    let pauseAllowance = silenceMs;
     this.activityTimer = setInterval(() => {
       if (recorder.state !== 'recording' || context.state !== 'running') return;
       analyser.getFloatTimeDomainData(samples);
@@ -401,22 +387,26 @@ export class RecordedSpeechProvider {
       for (const sample of samples) squareSum += sample * sample;
       const rms = Math.sqrt(squareSum / samples.length);
       const now = performance.now();
-      const threshold = Math.max(0.009, noiseFloor * 1.8);
+      const threshold = Math.max(0.006, noiseFloor * 1.8);
       if (Math.abs(rms - referenceLevel) >= Math.max(0.0015, referenceLevel * 0.18)) {
-        if (rms >= threshold && referenceLevel >= threshold) variedAboveNoise = true;
+        if (rms >= threshold && referenceLevel >= threshold) envelopeChanges += 1;
         referenceLevel = rms;
         levelChangedAt = now;
       }
-      // A fan can stay above the microphone threshold throughout an answer and its trailing pause.
+      // A steady fan may stay above the threshold through the entire turn.
       const steadySound = now - levelChangedAt >= STEADY_SOUND_MS;
       if (rms >= threshold && !steadySound) {
         activeFrames += 1;
-        if (this.heardSpeech || (activeFrames >= MIN_SPEECH_FRAMES && variedAboveNoise)) {
+        if (this.heardSpeech || (activeFrames >= MIN_SPEECH_FRAMES && envelopeChanges >= 2)) {
+          // A candidate who resumed after a long pause gets more time for later pauses.
+          const gap = now - this.lastSpeechAt;
+          if (this.heardSpeech && gap >= pauseAllowance * 0.65) {
+            pauseAllowance = Math.min(2800, Math.max(pauseAllowance, gap + 700));
+          }
           this.lastSpeechAt = now;
           if (!this.heardSpeech) {
             this.heardSpeech = true;
-            const elapsed = MAX_RECORDING_MS - this.remainingMs + now - this.recordingStartedAt;
-            this.speechStartMs = Math.max(0, Math.floor(elapsed - RECORDING_PRE_ROLL_MS));
+            firstSpeechAt = now;
             this.liveTranscription?.begin();
             onSpeech();
           }
@@ -424,10 +414,12 @@ export class RecordedSpeechProvider {
         }
       } else {
         activeFrames = Math.max(0, activeFrames - 1);
-        variedAboveNoise = false;
+        envelopeChanges = 0;
         noiseFloor = 0.9 * noiseFloor + 0.1 * rms;
       }
-      if (this.heardSpeech && now - this.lastSpeechAt >= silenceMs) onSilence();
+      const endOfTurnPauseMs = this.lastSpeechAt - firstSpeechAt >= 4000
+        ? Math.max(pauseAllowance, silenceMs + 650) : pauseAllowance;
+      if (this.heardSpeech && now - this.lastSpeechAt >= endOfTurnPauseMs) onSilence();
     }, SPEECH_SAMPLE_MS);
     this.contextTimer = setTimeout(() => {
       if (context.state !== 'running') onError();
@@ -477,22 +469,17 @@ export class RecordedSpeechProvider {
     clearInterval(this.activityTimer);
     clearTimeout(this.limitTimer);
     clearTimeout(this.contextTimer);
-    const liveResult = this.liveTranscription?.finish();
-    const finishedRecording = this.finished;
-    const speechStartMs = this.speechStartMs;
+    this.liveTranscription?.stop();
     if (recorder.state !== 'inactive') recorder.stop();
     let deadline;
-    const recording = await Promise.race([
-      finishedRecording,
+    const capture = await Promise.race([
+      this.finished,
       new Promise(resolve => { deadline = setTimeout(() => resolve(null), RECORDING_FINALIZE_TIMEOUT_MS); }),
     ]).finally(() => clearTimeout(deadline));
     if (this.recorder !== recorder) return null;
     this.recorder = null;
-    const liveStream = this.liveTranscription;
-    Promise.resolve(liveResult).then(() => {
-      if (this.liveTranscription === liveStream) this.stopMonitoring();
-    });
-    return { recording, liveResult, speechStartMs };
+    this.stopMonitoring();
+    return capture;
   }
 
   stop() {
@@ -513,63 +500,39 @@ export class BrowserSpeechToTextProvider {
 
   get available() { return Boolean(this.Recognition); }
 
-  start({ onInterim, onFinal, onStart, onEnd, onError } = {}) {
-    if (!this.available) {
-      onError?.(new Error('Voice input is not supported in this browser'));
-      return false;
-    }
+  start({ onTranscript, onStop } = {}) {
+    if (!this.available) return;
     this.stop();
     let recognition;
     try {
       recognition = new this.Recognition();
-    } catch (error) {
-      onError?.(error);
-      return false;
+    } catch {
+      onStop?.();
+      return;
     }
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = this.language === 'hi' ? 'hi-IN' : 'en-US';
+    recognition.lang = this.language === 'hi' ? 'hi-IN' : 'en-IN';
     recognition.onresult = event => {
       clearTimeout(this.startTimer);
-      let interim = '';
-      let finalText = '';
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const transcript = event.results[index][0].transcript.trim();
-        if (event.results[index].isFinal) finalText += `${transcript} `;
-        else interim += `${transcript} `;
-      }
-      if (window.speechSynthesis?.speaking) {
-        console.debug('[voice] discarded STT result while TTS is speaking');
-        return;
-      }
-      if (finalText) onFinal?.(finalText.trim());
-      if (interim) onInterim?.(interim.trim());
+      // SpeechRecognition returns the complete current result list, including final segments.
+      const snapshot = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim();
+      if (snapshot && !window.speechSynthesis?.speaking) onTranscript(snapshot);
     };
-    recognition.onend = () => {
-      clearTimeout(this.startTimer);
-      onEnd?.();
-    };
-    recognition.onerror = event => {
-      clearTimeout(this.startTimer);
-      onError?.(new Error(event.error || 'Speech recognition failed.'));
-    };
-    this.recognition = recognition;
-    recognition.onstart = () => {
-      clearTimeout(this.startTimer);
-      onStart?.();
-    };
-    this.startTimer = setTimeout(() => {
+    const finish = () => {
       this.stop();
-      onError?.(new Error('Browser speech recognition did not start.'));
-    }, SPEECH_START_TIMEOUT_MS);
+      onStop?.();
+    };
+    recognition.onend = finish;
+    recognition.onerror = finish;
+    this.recognition = recognition;
+    recognition.onstart = () => clearTimeout(this.startTimer);
+    this.startTimer = setTimeout(finish, SPEECH_START_TIMEOUT_MS);
     try {
       recognition.start();
-    } catch (error) {
-      this.stop();
-      onError?.(error);
-      return false;
+    } catch {
+      finish();
     }
-    return true;
   }
 
   stop() {
@@ -601,7 +564,7 @@ export async function requestInterviewMicrophone() {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access is not supported in this browser.');
   return navigator.mediaDevices.getUserMedia({
     video: false,
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audio: { channelCount: { ideal: 1 }, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });
 }
 

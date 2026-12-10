@@ -78,7 +78,7 @@ API health checks are available at <http://127.0.0.1:8002/health> and <http://12
 
 ## Voice interview
 
-The website starts listening after the question is spoken, transcribes as you speak, and submits your answer after a brief pause. Satish asks you to introduce yourself, then builds the next question around a detail from your answer. Later follow-ups ask about your decisions, contributions, and results at the selected difficulty. If Groq is slow or unavailable, the interviewer uses a related prompt or moves to the next prepared topic. You can type if microphone access or speech recognition is unavailable.
+The website records your answer after the question plays. Pause when you finish or select **Submit answer**. The app sends the full recording to Whisper for final transcription. You can review the draft or retry if transcription is uncertain or unavailable. Satish builds follow-ups around your answers and can move to a prepared topic when needed. [Voice setup](DEPLOYMENT.md#voice-path)
 
 ## Run checks
 

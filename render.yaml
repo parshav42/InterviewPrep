@@ -20,6 +20,10 @@ services:
         value: groq
       - key: GROQ_API_KEY
         sync: false
+      - key: GROQ_TRANSCRIPTION_ENABLED
+        value: "true"
+      - key: GROQ_TRANSCRIPTION_MODEL
+        value: whisper-large-v3
       - key: CORS_ORIGINS
         value: "[]"
       - key: PORT

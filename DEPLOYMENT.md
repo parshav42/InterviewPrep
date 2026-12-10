@@ -68,7 +68,7 @@ Never commit real values.
 
 ### Voice path
 
-Interview setup offers English and Hindi. The app shows live transcripts from browser speech recognition or a Vosk stream while the candidate speaks. The backend Docker image includes eSpeak NG, FFmpeg, and checksum-verified Vosk models for both languages.
+Interview setup offers English and Hindi. The browser records the full answer after question playback. Browser speech recognition and Vosk provide optional drafts. The backend decodes the complete answer to 16 kHz mono and sends it to Groq Whisper for final transcription. Long clips use lossless FLAC. If final transcription fails or needs review, the candidate can retry the saved recording or edit the draft. The backend Docker image includes eSpeak NG, FFmpeg, and checksum-verified Vosk models for both languages. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
 
 Set `ELEVENLABS_API_KEY` and the voice IDs in the Render or Railway backend service environment, then redeploy. For local development, set them in `backend/.env`. Each new interview uses the voice for its interview type and keeps it when resumed. The setup screen shows the voice assigned to the selected type. If its voice ID or the API key is missing, the interview uses the default voice. [Render environment variables](https://render.com/docs/configure-environment-variables) · [ElevenLabs voices](https://elevenlabs.io/app/voice-library)
 
@@ -80,11 +80,13 @@ Set `ELEVENLABS_API_KEY` and the voice IDs in the Render or Railway backend serv
 | Mixed | Purva | `ELEVENLABS_VOICE_ID_PURVA` |
 | Default | Satish Khoche | `ELEVENLABS_VOICE_ID` |
 
-The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. The backend sends spoken interview text to ElevenLabs and uses eSpeak NG if the request fails. Candidate microphone audio follows the existing transcription path. [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
+The default model is `eleven_flash_v2_5` and `ELEVENLABS_MODEL_ID` can override it. The backend sends spoken interview text to ElevenLabs and uses eSpeak NG if the request fails. [ElevenLabs text-to-speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
 
-Set `GROQ_TRANSCRIPTION_ENABLED=true` on a backend with `GROQ_API_KEY` to refine recorded answers with Groq while the live stream finishes. Recorded Hindi answers use Whisper Large v3 to better handle Hindi and English technical terms. When the live stream returns an uncertain or incomplete transcript, the app offers the draft for review. Open `/health/voice` to check the configured provider for recordings. [Groq speech-to-text API](https://console.groq.com/docs/speech-to-text)
+**Local testing:** Set `GROQ_API_KEY`, `GROQ_TRANSCRIPTION_ENABLED=true`, and `GROQ_TRANSCRIPTION_MODEL=whisper-large-v3` in `backend/.env`. Install FFmpeg and follow the local startup and browser checklist. The app offers text input when final transcription is disabled. [Local startup](README.md#run-locally) · [Manual voice verification](docs/MANUAL_VOICE_TEST.md)
 
-If Vercel hosts the frontend separately, deploy the updated frontend as well.
+**Render:** After local verification, open **interviewai-backend → Environment** and confirm the same three settings. The Blueprint includes both non-secret transcription settings. Deploy the backend and serve the matching frontend build. If Vercel serves the frontend, deploy that build there as well. Check `/health/voice` for `{"recorded_transcription":"groq","model":"whisper-large-v3"}`, then complete a spoken English and Hindi answer over HTTPS. The health endpoint reports configuration. The spoken check verifies the upstream key and model access. [Render environment variables](https://render.com/docs/configure-environment-variables)
+
+Set `GROQ_TRANSCRIPTION_MODEL=whisper-large-v3-turbo` to compare the alternative on the same recordings. `VOICE_ANSWER_SILENCE_MS` sets the initial pause threshold from 1500 to 2000 milliseconds and defaults to 1850. The browser gives longer turns and candidates who resume after a pause extra time. `GROQ_TRANSCRIPTION_TIMEOUT_SECONDS` defaults to eight seconds per attempt for shorter clips and increases with recording length. Voice diagnostics include `voice_transcription` for the request and decode path and `whisper_request` for each upstream attempt. [Groq speech-to-text options](https://console.groq.com/docs/speech-to-text#using-the-api)
 
 ## Commands
 

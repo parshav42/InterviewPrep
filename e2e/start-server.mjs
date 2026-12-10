@@ -15,6 +15,7 @@ const options = {
     APP_ENV: 'development',
     DATABASE_URL: `sqlite:///${join(root, 'test.db')}`,
     LLM_PROVIDER: 'mock',
+    GROQ_TRANSCRIPTION_ENABLED: 'false',
     AUTH_EMAIL_PROVIDER: 'disabled',
     AUTH_REQUIRE_VERIFIED_EMAIL: 'false',
     AUTH_REQUIRE_EXISTING_EMAIL_VERIFICATION: 'false',
